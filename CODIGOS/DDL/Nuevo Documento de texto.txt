@@ -39,3 +39,54 @@ CREATE TABLE servicio_extra (
     descripcion  VARCHAR(200),
     costo        NUMERIC(12,2)  NOT NULL CHECK (costo >= 0)
 );
+
+CREATE TABLE paciente (
+    cedula            VARCHAR(15)  PRIMARY KEY,
+    primer_nombre     VARCHAR(30)  NOT NULL,
+    segundo_nombre    VARCHAR(30),
+    primer_apellido   VARCHAR(30)  NOT NULL,
+    segundo_apellido  VARCHAR(30),
+    correo_electronico VARCHAR(100) UNIQUE
+                      CHECK (correo_electronico LIKE '%_@_%._%'),
+    ciudad            VARCHAR(50)  NOT NULL,
+    barrio            VARCHAR(50),
+    calle             VARCHAR(50),
+    num_casa          VARCHAR(15),
+    tipo_paciente     VARCHAR(12)  NOT NULL
+                      CHECK (tipo_paciente IN ('PARTICULAR','AFILIADO','CONVENIADO')),
+   
+    CONSTRAINT uq_paciente_tipo UNIQUE (cedula, tipo_paciente)
+);
+
+CREATE TABLE paciente_telefono (            
+    cedula    VARCHAR(15)  NOT NULL REFERENCES paciente(cedula) ON DELETE CASCADE,
+    telefono  VARCHAR(20)  NOT NULL,
+    PRIMARY KEY (cedula, telefono)
+);
+
+CREATE TABLE particular (
+    cedula         VARCHAR(15)  PRIMARY KEY,
+    tipo_paciente  VARCHAR(12)  NOT NULL DEFAULT 'PARTICULAR'
+                   CHECK (tipo_paciente = 'PARTICULAR'),
+    FOREIGN KEY (cedula, tipo_paciente) REFERENCES paciente(cedula, tipo_paciente)
+        ON DELETE CASCADE
+);
+
+CREATE TABLE afiliado (
+    cedula          VARCHAR(15)  PRIMARY KEY,
+    tipo_paciente   VARCHAR(12)  NOT NULL DEFAULT 'AFILIADO'
+                    CHECK (tipo_paciente = 'AFILIADO'),
+    num_afiliacion  VARCHAR(30)  NOT NULL UNIQUE,
+    id_aseguradora  INT          NOT NULL REFERENCES aseguradora(id_aseguradora),
+    FOREIGN KEY (cedula, tipo_paciente) REFERENCES paciente(cedula, tipo_paciente)
+        ON DELETE CASCADE
+);
+
+CREATE TABLE conveniado (
+    cedula         VARCHAR(15)  PRIMARY KEY,
+    tipo_paciente  VARCHAR(12)  NOT NULL DEFAULT 'CONVENIADO'
+                   CHECK (tipo_paciente = 'CONVENIADO'),
+    id_convenio    INT          NOT NULL REFERENCES convenio(id_convenio),
+    FOREIGN KEY (cedula, tipo_paciente) REFERENCES paciente(cedula, tipo_paciente)
+        ON DELETE CASCADE
+);
