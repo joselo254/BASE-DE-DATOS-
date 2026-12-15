@@ -1,0 +1,41 @@
+
+CREATE TABLE aseguradora (
+    id_aseguradora  SERIAL       PRIMARY KEY,
+    nombre          VARCHAR(80)  NOT NULL UNIQUE
+);
+
+CREATE TABLE convenio (
+    id_convenio     SERIAL        PRIMARY KEY,
+    nombre_empresa  VARCHAR(100)  NOT NULL,
+    beneficios      VARCHAR(300),
+    descuento       NUMERIC(5,2)  NOT NULL DEFAULT 0
+                    CHECK (descuento BETWEEN 0 AND 100),
+    fecha_inicio    DATE          NOT NULL,
+    fecha_fin       DATE          NOT NULL,
+    CONSTRAINT ck_convenio_fechas CHECK (fecha_fin >= fecha_inicio)
+);
+
+CREATE TABLE tipo_consulta (
+    id_tipo   SERIAL         PRIMARY KEY,
+    nombre    VARCHAR(40)    NOT NULL UNIQUE,
+    costo     NUMERIC(12,2)  NOT NULL CHECK (costo >= 0)
+);
+
+CREATE TABLE estado_cita (
+    id_estado SERIAL        PRIMARY KEY,
+    nombre    VARCHAR(30)   NOT NULL UNIQUE
+);
+
+CREATE TABLE especialidad (
+    id_especialidad SERIAL       PRIMARY KEY,
+    nombre          VARCHAR(60)  NOT NULL UNIQUE
+);
+
+CREATE TABLE servicio_extra (
+    id_servicio  SERIAL         PRIMARY KEY,
+    nombre       VARCHAR(80)    NOT NULL UNIQUE,
+    tipo         VARCHAR(20)    NOT NULL
+                 CHECK (tipo IN ('LABORATORIO','FISIOTERAPIA','RAYOS_X','VACUNACION','OTRO')),
+    descripcion  VARCHAR(200),
+    costo        NUMERIC(12,2)  NOT NULL CHECK (costo >= 0)
+);
