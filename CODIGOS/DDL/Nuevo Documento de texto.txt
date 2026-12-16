@@ -149,3 +149,36 @@ CREATE TABLE cita_servicio (
     cantidad     INT   NOT NULL DEFAULT 1 CHECK (cantidad > 0),
     PRIMARY KEY (id_cita, id_servicio, fecha, hora)
 );
+
+CREATE TABLE factura (
+    id_factura     SERIAL         PRIMARY KEY,
+    id_cita        INT            NOT NULL UNIQUE REFERENCES cita_medica(id_cita),
+    fecha_factura  DATE           NOT NULL DEFAULT CURRENT_DATE,
+    costo_consulta NUMERIC(12,2)  NOT NULL CHECK (costo_consulta >= 0),
+    descuento      NUMERIC(12,2)  NOT NULL DEFAULT 0 CHECK (descuento >= 0),
+    estado_pago    VARCHAR(10)    NOT NULL DEFAULT 'PENDIENTE'
+                   CHECK (estado_pago IN ('PAGADA','PENDIENTE'))
+);
+
+CREATE TABLE deuda (                       
+    id_factura       INT            NOT NULL REFERENCES factura(id_factura) ON DELETE CASCADE,
+    id_deuda         INT            NOT NULL,
+    fecha_registro   DATE           NOT NULL DEFAULT CURRENT_DATE,
+    saldo_pendiente  NUMERIC(12,2)  NOT NULL CHECK (saldo_pendiente >= 0),
+    estado           VARCHAR(10)    NOT NULL DEFAULT 'ABIERTA'
+                     CHECK (estado IN ('ABIERTA','PAGADA')),
+    PRIMARY KEY (id_factura, id_deuda)
+);
+CREATE VIEW v_factura AS
+SELECT f.id_factura,
+       f.id_cita,
+       f.fecha_factura,
+       f.costo_consulta,
+       COALESCE(SUM(se.costo * cs.cantidad), 0) AS total_servicios,f.descuento,
+       f.costo_consulta + COALESCE(SUM(se.costo * cs.cantidad), 0)- f.descuento AS total,
+       f.estado_pago
+FROM factura f
+LEFT JOIN cita_servicio cs ON cs.id_cita = f.id_cita
+LEFT JOIN servicio_extra se ON se.id_servicio = cs.id_servicio
+GROUP BY f.id_factura, f.id_cita, f.fecha_factura, f.costo_consulta,
+         f.descuento, f.estado_pago;
