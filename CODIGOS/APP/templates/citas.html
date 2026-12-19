@@ -1,0 +1,24 @@
+{% extends "base.html" %}{% block content %}
+<h2>Citas del {{ fecha }}</h2>
+<form method="get"><label>Fecha <input type="date" name="fecha" value="{{ fecha }}"></label><button>Ver</button></form>
+<p><a href="{{ url_for('cita_nueva') }}">Agendar cita</a> · <a href="{{ url_for('cita_sin_cita') }}">Atención sin cita</a></p>
+<table>
+<tr><th>Hora/Turno</th><th>Paciente</th><th>Médico</th><th>Consulta</th><th>Estado</th><th>Acciones</th></tr>
+{% for c in citas %}
+<tr><td>{{ c.cuando }}</td><td>{{ c.paciente }} ({{ c.cedula }})</td><td>{{ c.medico }}</td><td>{{ c.tipo }}</td><td>{{ c.estado }}</td>
+<td>
+ {% if c.estado == 'PROGRAMADA' %}
+  <form class="inline" method="post" action="{{ url_for('llegada', id_cita=c.id_cita) }}">{{ csrf_input() }}<button>Llegó</button></form>
+  <a href="{{ url_for('reprogramar', id_cita=c.id_cita) }}">Reprogramar</a>
+  <form class="inline" method="post" action="{{ url_for('cancelar', id_cita=c.id_cita) }}">{{ csrf_input() }}<button>Cancelar</button></form>
+ {% elif c.estado == 'EN_CURSO' %}
+  <form class="inline" method="post" action="{{ url_for('cargar_servicio', id_cita=c.id_cita) }}">{{ csrf_input() }}
+   <select name="id_servicio">{% for v, l in servicios %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select>
+   <input name="cantidad" type="number" min="1" value="1" style="width:4rem"><button>+ servicio</button></form>
+  <form class="inline" method="post" action="{{ url_for('finalizar', id_cita=c.id_cita) }}">{{ csrf_input() }}
+   <label style="margin:0"><input type="checkbox" name="pagado" value="si" style="display:inline;min-width:0"> Pagó</label><button>Finalizar y facturar</button></form>
+ {% endif %}
+</td></tr>
+{% else %}<tr><td colspan="6">No hay citas para esta fecha.</td></tr>{% endfor %}
+</table>
+{% endblock %}

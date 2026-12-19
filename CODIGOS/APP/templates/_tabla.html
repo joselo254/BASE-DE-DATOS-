@@ -1,0 +1,15 @@
+{% if t.titulo %}<h3>{{ t.titulo }}</h3>{% endif %}
+<table><tr>{% for c in t.columnas %}<th>{{ c }}</th>{% endfor %}{% if t.acciones %}<th>Acciones</th>{% endif %}</tr>
+{% for fila in t.filas %}
+ {% set fi = loop.index0 %}
+ <tr>{% for v in fila %}<td>{{ v if v is not none else '' }}</td>{% endfor %}
+ {% if t.acciones %}<td>
+  {% for a in t.acciones[fi] %}
+   {% if a.post %}
+    <form class="inline" method="post" action="{{ a.url }}" {% if a.confirm %}onsubmit="return confirm('{{ a.confirm }}')"{% endif %}>{{ csrf_input() }}<button>{{ a.label }}</button></form>
+   {% else %}<a href="{{ a.url }}">{{ a.label }}</a> {% endif %}
+  {% endfor %}
+ </td>{% endif %}
+ </tr>
+{% else %}<tr><td colspan="{{ t.columnas|length + (1 if t.acciones else 0) }}">Sin resultados.</td></tr>{% endfor %}
+</table>

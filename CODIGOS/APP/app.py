@@ -1,0 +1,845 @@
+"""Aplicación Flask – Centro Médico "Salud Vital".
+Sin ORM: SQL escrito a mano, siempre parametrizado (psycopg2)."""
+import os
+import secrets
+from datetime import date
+from decimal import Decimal
+
+from dotenv import load_dotenv
+from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
+from markupsafe import Markup
+from psycopg2 import errors
+from werkzeug.security import check_password_hash
+
+import db
+from auth import login_required, roles_required
+
+load_dotenv()
+app = Flask(__name__)
+app.secret_key = os.environ["SECRET_KEY"]
+
+DIAS = {1: "Lunes", 2: "Martes", 3: "Miércoles", 4: "Jueves", 5: "Viernes", 6: "Sábado", 7: "Domingo"}
+RECEP = ("RECEPCIONISTA", "ADMINISTRADOR")
+REPORTES = ("DIRECCION", "ADMINISTRADOR")
+MINUTOS_POR_CITA = 30  # supuesto para el % de ocupación (ver README)
+ADMIN = ("ADMINISTRADOR",)
+
+
+# ---------- protección CSRF ----------
+@app.before_request
+def csrf_protect():
+    if request.method == "POST":
+        esperado = session.get("csrf", "")
+        recibido = request.form.get("csrf_token", "")
+        if not esperado or not secrets.compare_digest(esperado, recibido):
+            abort(400)
+
+
+@app.context_processor
+def inyectar_csrf():
+    def csrf_input():
+        if "csrf" not in session:
+            session["csrf"] = secrets.token_hex(16)
+        return Markup('<input type="hidden" name="csrf_token" value="%s">' % session["csrf"])
+    return {"csrf_input": csrf_input}
+
+
+# ---------- utilidades ----------
+def campo(name, label, type="text", options=None, required=True, **extra):
+    d = {"name": name, "label": label, "type": type, "required": required, **extra}
+    if options is not None:
+        d["options"] = options
+    return d
+
+
+def catalogo(sql, k, l):
+    return [(r[k], r[l]) for r in db.fetch_all(sql)]
+
+
+def tipos_consulta():
+    return catalogo("SELECT id_tipo, nombre FROM tipo_consulta ORDER BY id_tipo", "id_tipo", "nombre")
+
+
+def medicos():
+    return catalogo(
+        "SELECT id_medico, primer_nombre || ' ' || primer_apellido AS nombre FROM medico ORDER BY primer_apellido",
+        "id_medico", "nombre")
+
+
+def especialidades():
+    return catalogo("SELECT id_especialidad, nombre FROM especialidad ORDER BY nombre", "id_especialidad", "nombre")
+
+
+def medico_disponible(id_medico, fecha, hora):
+    """True si el médico tiene un horario laboral que cubre fecha y hora."""
+    return db.fetch_one(
+        "SELECT 1 FROM horario WHERE id_medico = %s "
+        "AND dia_semana = EXTRACT(ISODOW FROM %s::date) "
+        "AND %s::time >= hora_inicio AND %s::time < hora_fin",
+        (id_medico, fecha, hora, hora),
+    )
+
+
+SQL_COSTO_PACIENTE = """
+    SELECT p.cedula, p.primer_nombre || ' ' || p.primer_apellido AS paciente,
+           p.tipo_paciente, tc.nombre AS consulta, tc.costo,
+           COALESCE(cv.descuento, 0) AS pct_descuento
+    FROM paciente p
+    CROSS JOIN tipo_consulta tc
+    LEFT JOIN conveniado cn ON cn.cedula = p.cedula
+    LEFT JOIN convenio cv ON cv.id_convenio = cn.id_convenio
+         AND %(fecha)s::date BETWEEN cv.fecha_inicio AND cv.fecha_fin
+    WHERE p.cedula = %(cedula)s AND tc.id_tipo = %(tipo)s
+"""
+
+
+# ---------- sesión ----------
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        u = db.fetch_one(
+            "SELECT u.username, u.password_hash, r.nombre AS rol "
+            "FROM usuario u JOIN rol r ON r.id_rol = u.id_rol "
+            "WHERE u.username = %s AND u.activo",
+            (request.form["username"],),
+        )
+        if u and check_password_hash(u["password_hash"], request.form["password"]):
+            session.clear()
+            session["user"], session["rol"] = u["username"], u["rol"]
+            session["csrf"] = secrets.token_hex(16)
+            return redirect(url_for("index"))
+        flash("Usuario o contraseña incorrectos.")
+    return render_template("login.html")
+
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+
+@app.route("/")
+@login_required
+def index():
+    return render_template("index.html")
+
+
+# ---------- recepcionista ----------
+@app.route("/medicos")
+@roles_required(*RECEP)
+def lista_medicos():
+    esp = request.args.get("especialidad") or None
+    filas = db.fetch_all(
+        "SELECT m.id_medico, m.primer_nombre || ' ' || m.primer_apellido AS medico, "
+        "       e.nombre AS especialidad, h.dia_semana, h.hora_inicio, h.hora_fin "
+        "FROM medico m "
+        "JOIN medico_especialidad me ON me.id_medico = m.id_medico "
+        "JOIN especialidad e ON e.id_especialidad = me.id_especialidad "
+        "JOIN horario h ON h.id_medico = m.id_medico "
+        "WHERE (%(esp)s::int IS NULL OR e.id_especialidad = %(esp)s::int) "
+        "ORDER BY e.nombre, m.primer_apellido, h.dia_semana",
+        {"esp": esp},
+    )
+    filas = [[f["medico"], f["especialidad"], DIAS[f["dia_semana"]], f["hora_inicio"], f["hora_fin"]] for f in filas]
+    filtros = [campo("especialidad", "Especialidad", options=especialidades(), required=False, value=esp)]
+    return render_template("tabla.html", titulo="Médicos disponibles por especialidad", filtros=filtros,
+                           tablas=[{"columnas": ["Médico", "Especialidad", "Día", "Desde", "Hasta"], "filas": filas}])
+
+
+@app.route("/costos")
+@roles_required(*RECEP)
+def costos():
+    t = db.fetch_all("SELECT nombre, costo FROM tipo_consulta ORDER BY id_tipo")
+    c = db.fetch_all("SELECT nombre_empresa, descuento, beneficios, fecha_inicio, fecha_fin FROM convenio ORDER BY nombre_empresa")
+    return render_template("tabla.html", titulo="Costos de consulta y descuentos de convenios", filtros=[], tablas=[
+        {"titulo": "Costo por tipo de consulta", "columnas": ["Tipo", "Costo"], "filas": [[x["nombre"], x["costo"]] for x in t]},
+        {"titulo": "Convenios", "columnas": ["Empresa", "Descuento %", "Beneficios", "Inicio", "Fin"],
+         "filas": [[x["nombre_empresa"], x["descuento"], x["beneficios"], x["fecha_inicio"], x["fecha_fin"]] for x in c]},
+    ])
+
+
+@app.route("/calcular", methods=["GET", "POST"])
+@roles_required(*RECEP)
+def calcular():
+    resultado = None
+    if request.method == "POST":
+        r = db.fetch_one(SQL_COSTO_PACIENTE, {"cedula": request.form["cedula"], "tipo": request.form["id_tipo"],
+                                              "fecha": date.today()})
+        if not r:
+            flash("No existe un paciente con esa cédula.")
+        else:
+            desc = (r["costo"] * r["pct_descuento"] / 100).quantize(Decimal("0.01"))
+            resultado = [("Paciente", r["paciente"]), ("Categoría", r["tipo_paciente"]), ("Consulta", r["consulta"]),
+                         ("Costo base", r["costo"]), ("Descuento %", r["pct_descuento"]),
+                         ("Descuento $", desc), ("Total consulta", r["costo"] - desc)]
+    campos = [campo("cedula", "Cédula del paciente"), campo("id_tipo", "Tipo de consulta", options=tipos_consulta())]
+    return render_template("form.html", titulo="Calcular costo de una consulta", campos=campos,
+                           accion=url_for("calcular"), resultado=resultado)
+
+
+@app.route("/pacientes")
+@roles_required(*RECEP)
+def pacientes():
+    f = db.fetch_all(
+        "SELECT p.cedula, p.primer_nombre || ' ' || p.primer_apellido AS nombre, p.tipo_paciente, p.correo_electronico, p.ciudad "
+        "FROM paciente p ORDER BY p.primer_apellido, p.primer_nombre")
+    acc = [[{"label": "Editar", "url": url_for("paciente_form", cedula=x["cedula"])},
+            {"label": "Eliminar", "url": url_for("paciente_eliminar", cedula=x["cedula"]), "post": True,
+             "confirm": "¿Eliminar a este paciente?"}] for x in f]
+    return render_template("tabla.html", titulo="Pacientes", filtros=[], enlace=("Nuevo paciente", url_for("paciente_form")),
+                           tablas=[{"columnas": ["Cédula", "Nombre", "Categoría", "Correo", "Ciudad"],
+                                    "filas": [[x["cedula"], x["nombre"], x["tipo_paciente"], x["correo_electronico"], x["ciudad"]] for x in f],
+                                    "acciones": acc}])
+
+
+def _vacio(v):
+    v = (v or "").strip()
+    return v or None
+
+
+@app.route("/pacientes/nuevo", methods=["GET", "POST"])
+@app.route("/pacientes/<cedula>/editar", methods=["GET", "POST"])
+@roles_required(*RECEP)
+def paciente_form(cedula=None):
+    editando = cedula is not None
+    actual = None
+    if editando:
+        actual = db.fetch_one(
+            "SELECT p.*, a.num_afiliacion, a.id_aseguradora, cn.id_convenio, "
+            "       (SELECT STRING_AGG(t.telefono, ', ' ORDER BY t.telefono) FROM paciente_telefono t WHERE t.cedula = p.cedula) AS telefono "
+            "FROM paciente p LEFT JOIN afiliado a ON a.cedula = p.cedula LEFT JOIN conveniado cn ON cn.cedula = p.cedula "
+            "WHERE p.cedula = %s", (cedula,))
+        if not actual:
+            abort(404)
+    if request.method == "POST":
+        f = request.form
+        tipo = actual["tipo_paciente"] if editando else f["tipo_paciente"]
+        ced = cedula if editando else f["cedula"].strip()
+        datos = (f["primer_nombre"], _vacio(f.get("segundo_nombre")), f["primer_apellido"], _vacio(f.get("segundo_apellido")),
+                 _vacio(f.get("correo_electronico")), f["ciudad"], _vacio(f.get("barrio")), _vacio(f.get("calle")),
+                 _vacio(f.get("num_casa")))
+        try:
+            with db.cursor(commit=True) as cur:
+                if editando:
+                    cur.execute(
+                        "UPDATE paciente SET primer_nombre=%s, segundo_nombre=%s, primer_apellido=%s, segundo_apellido=%s, "
+                        "correo_electronico=%s, ciudad=%s, barrio=%s, calle=%s, num_casa=%s WHERE cedula=%s", datos + (ced,))
+                else:
+                    cur.execute(
+                        "INSERT INTO paciente (primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, correo_electronico, "
+                        "ciudad, barrio, calle, num_casa, tipo_paciente, cedula) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                        datos + (tipo, ced))
+                    if tipo == "PARTICULAR":
+                        cur.execute("INSERT INTO particular (cedula) VALUES (%s)", (ced,))
+                    elif tipo == "AFILIADO":
+                        cur.execute("INSERT INTO afiliado (cedula, num_afiliacion, id_aseguradora) VALUES (%s,%s,%s)",
+                                    (ced, _vacio(f.get("num_afiliacion")), _vacio(f.get("id_aseguradora"))))
+                    else:
+                        cur.execute("INSERT INTO conveniado (cedula, id_convenio) VALUES (%s,%s)", (ced, _vacio(f.get("id_convenio"))))
+                if editando and tipo == "AFILIADO":
+                    cur.execute("UPDATE afiliado SET num_afiliacion=%s, id_aseguradora=%s WHERE cedula=%s",
+                                (_vacio(f.get("num_afiliacion")), _vacio(f.get("id_aseguradora")), ced))
+                if editando and tipo == "CONVENIADO":
+                    cur.execute("UPDATE conveniado SET id_convenio=%s WHERE cedula=%s", (_vacio(f.get("id_convenio")), ced))
+                cur.execute("DELETE FROM paciente_telefono WHERE cedula = %s", (ced,))
+                for tel in {t.strip() for t in (f.get("telefono") or "").split(",") if t.strip()}:
+                    cur.execute("INSERT INTO paciente_telefono (cedula, telefono) VALUES (%s,%s)", (ced, tel))
+            flash("Paciente actualizado." if editando else "Paciente registrado.")
+            return redirect(url_for("pacientes"))
+        except errors.UniqueViolation:
+            flash("Ya existe un paciente con esa cédula, correo o número de afiliación.")
+        except (errors.NotNullViolation, errors.ForeignKeyViolation, errors.CheckViolation):
+            flash("Datos incompletos o inválidos para la categoría elegida.")
+        actual = dict(f)
+        actual["tipo_paciente"] = tipo
+    asegs = catalogo("SELECT id_aseguradora, nombre FROM aseguradora ORDER BY nombre", "id_aseguradora", "nombre")
+    convs = catalogo("SELECT id_convenio, nombre_empresa FROM convenio ORDER BY nombre_empresa", "id_convenio", "nombre_empresa")
+    v = (lambda k: (actual or {}).get(k))
+    campos = []
+    if not editando:
+        campos.append(campo("cedula", "Cédula", value=v("cedula")))
+    campos += [
+        campo("primer_nombre", "Primer nombre", value=v("primer_nombre")),
+        campo("segundo_nombre", "Segundo nombre", required=False, value=v("segundo_nombre")),
+        campo("primer_apellido", "Primer apellido", value=v("primer_apellido")),
+        campo("segundo_apellido", "Segundo apellido", required=False, value=v("segundo_apellido")),
+        campo("correo_electronico", "Correo", type="email", required=False, value=v("correo_electronico")),
+        campo("telefono", "Teléfonos (separados por coma)", required=False, value=v("telefono")),
+        campo("ciudad", "Ciudad", value=v("ciudad")), campo("barrio", "Barrio", required=False, value=v("barrio")),
+        campo("calle", "Calle", required=False, value=v("calle")), campo("num_casa", "Número de casa", required=False, value=v("num_casa")),
+    ]
+    if not editando:
+        campos.append(campo("tipo_paciente", "Categoría", value=v("tipo_paciente"),
+                            options=[("PARTICULAR", "Particular"), ("AFILIADO", "Afiliado"), ("CONVENIADO", "Conveniado")]))
+    tipo_actual = (actual or {}).get("tipo_paciente")
+    if not editando or tipo_actual == "AFILIADO":
+        campos += [campo("num_afiliacion", "N.º de afiliación (solo afiliados)", required=False, value=v("num_afiliacion")),
+                   campo("id_aseguradora", "Aseguradora (solo afiliados)", options=asegs, required=False, value=v("id_aseguradora"))]
+    if not editando or tipo_actual == "CONVENIADO":
+        campos.append(campo("id_convenio", "Convenio (solo conveniados)", options=convs, required=False, value=v("id_convenio")))
+    return render_template("form.html", titulo=("Editar paciente " + cedula) if editando else "Nuevo paciente",
+                           campos=campos, accion=request.path)
+
+
+@app.post("/pacientes/<cedula>/eliminar")
+@roles_required(*RECEP)
+def paciente_eliminar(cedula):
+    try:
+        n = db.execute("DELETE FROM paciente WHERE cedula = %s", (cedula,))
+        flash("Paciente eliminado." if n else "El paciente no existe.")
+    except errors.ForeignKeyViolation:
+        flash("No se puede eliminar: el paciente tiene citas registradas.")
+    return redirect(url_for("pacientes"))
+
+
+@app.route("/citas")
+@roles_required(*RECEP)
+def citas():
+    dia = request.args.get("fecha") or str(date.today())
+    f = db.fetch_all(
+        "SELECT ci.id_cita, ci.fecha, COALESCE(ci.hora_programada::text, 'Turno ' || ci.numero_turno) AS cuando, "
+        "       p.primer_nombre || ' ' || p.primer_apellido AS paciente, p.cedula, "
+        "       m.primer_nombre || ' ' || m.primer_apellido AS medico, tc.nombre AS tipo, e.nombre AS estado "
+        "FROM cita_medica ci JOIN paciente p ON p.cedula = ci.cedula JOIN medico m ON m.id_medico = ci.id_medico "
+        "JOIN tipo_consulta tc ON tc.id_tipo = ci.id_tipo JOIN estado_cita e ON e.id_estado = ci.id_estado "
+        "WHERE ci.fecha = %s ORDER BY ci.hora_programada NULLS LAST, ci.numero_turno",
+        (dia,))
+    servicios = catalogo("SELECT id_servicio, nombre FROM servicio_extra ORDER BY nombre", "id_servicio", "nombre")
+    return render_template("citas.html", citas=f, fecha=dia, servicios=servicios)
+
+
+@app.route("/citas/nueva", methods=["GET", "POST"])
+@roles_required(*RECEP)
+def cita_nueva():
+    if request.method == "POST":
+        f = request.form
+        if not medico_disponible(f["id_medico"], f["fecha"], f["hora"]):
+            flash("El médico no atiende en ese día y hora.")
+        else:
+            try:
+                db.execute(
+                    "INSERT INTO cita_medica (cedula, id_tipo, id_estado, id_medico, fecha, tipo_atencion, hora_programada) "
+                    "VALUES (%s, %s, (SELECT id_estado FROM estado_cita WHERE nombre = 'PROGRAMADA'), %s, %s, 'PROGRAMADA', %s)",
+                    (f["cedula"], f["id_tipo"], f["id_medico"], f["fecha"], f["hora"]))
+                flash("Cita agendada.")
+                return redirect(url_for("citas", fecha=f["fecha"]))
+            except errors.UniqueViolation:
+                flash("Ese médico ya tiene una cita a esa hora.")
+            except errors.ForeignKeyViolation:
+                flash("La cédula no corresponde a un paciente registrado.")
+    campos = [campo("cedula", "Cédula del paciente"), campo("id_tipo", "Tipo de consulta", options=tipos_consulta()),
+              campo("id_medico", "Médico", options=medicos()), campo("fecha", "Fecha", type="date"),
+              campo("hora", "Hora", type="time")]
+    return render_template("form.html", titulo="Agendar cita", campos=campos, accion=url_for("cita_nueva"))
+
+
+@app.route("/citas/sin-cita", methods=["GET", "POST"])
+@roles_required(*RECEP)
+def cita_sin_cita():
+    if request.method == "POST":
+        f = request.form
+        hoy = date.today()
+        ahora = db.fetch_one("SELECT LOCALTIME(0)::text AS h")["h"]
+        if not medico_disponible(f["id_medico"], hoy, ahora):
+            flash("El médico no está en horario de atención en este momento.")
+        else:
+            try:
+                with db.cursor(commit=True) as cur:
+                    # bloqueo por (médico, día) hasta el commit: dos recepcionistas no obtienen el mismo turno
+                    cur.execute("SELECT pg_advisory_xact_lock(%s::int, (%s::date - DATE '2000-01-01'))", (f["id_medico"], hoy))
+                    cur.execute("SELECT COALESCE(MAX(numero_turno), 0) + 1 AS t FROM cita_medica "
+                                "WHERE id_medico = %s AND fecha = %s", (f["id_medico"], hoy))
+                    turno = cur.fetchone()["t"]
+                    cur.execute(
+                        "INSERT INTO cita_medica (cedula, id_tipo, id_estado, id_medico, fecha, tipo_atencion, numero_turno, hora_llegada) "
+                        "VALUES (%s, %s, (SELECT id_estado FROM estado_cita WHERE nombre = 'EN_CURSO'), %s, %s, 'SIN_CITA', %s, LOCALTIME(0))",
+                        (f["cedula"], f["id_tipo"], f["id_medico"], hoy, turno))
+                flash(f"Atención sin cita registrada. Turno n.º {turno}.")
+                return redirect(url_for("citas"))
+            except errors.ForeignKeyViolation:
+                flash("La cédula no corresponde a un paciente registrado.")
+    campos = [campo("cedula", "Cédula del paciente"), campo("id_tipo", "Tipo de consulta", options=tipos_consulta()),
+              campo("id_medico", "Médico", options=medicos())]
+    return render_template("form.html", titulo="Atención sin cita previa", campos=campos, accion=url_for("cita_sin_cita"))
+
+
+@app.post("/citas/<int:id_cita>/llegada")
+@roles_required(*RECEP)
+def llegada(id_cita):
+    n = db.execute(
+        "UPDATE cita_medica SET id_estado = (SELECT id_estado FROM estado_cita WHERE nombre = 'EN_CURSO'), "
+        "hora_llegada = LOCALTIME(0) "
+        "WHERE id_cita = %s AND id_estado = (SELECT id_estado FROM estado_cita WHERE nombre = 'PROGRAMADA')", (id_cita,))
+    flash("Llegada registrada: cita en curso." if n else "La cita no está en estado PROGRAMADA.")
+    return redirect(request.referrer or url_for("citas"))
+
+
+@app.post("/citas/<int:id_cita>/cancelar")
+@roles_required(*RECEP)
+def cancelar(id_cita):
+    n = db.execute(
+        "UPDATE cita_medica SET id_estado = (SELECT id_estado FROM estado_cita WHERE nombre = 'CANCELADA') "
+        "WHERE id_cita = %s AND id_estado = (SELECT id_estado FROM estado_cita WHERE nombre = 'PROGRAMADA')", (id_cita,))
+    flash("Cita cancelada." if n else "Solo se pueden cancelar citas PROGRAMADAS.")
+    return redirect(request.referrer or url_for("citas"))
+
+
+@app.post("/citas/<int:id_cita>/servicio")
+@roles_required(*RECEP)
+def cargar_servicio(id_cita):
+    try:
+        db.execute("INSERT INTO cita_servicio (id_cita, id_servicio, fecha, hora, cantidad) "
+                   "SELECT %s, %s, CURRENT_DATE, LOCALTIME(0), %s "
+                   "WHERE EXISTS (SELECT 1 FROM cita_medica ci JOIN estado_cita e ON e.id_estado = ci.id_estado "
+                   "              WHERE ci.id_cita = %s AND e.nombre = 'EN_CURSO')",
+                   (id_cita, request.form["id_servicio"], request.form.get("cantidad", 1), id_cita, ))
+        flash("Servicio cargado a la cuenta (solo aplica si la cita está EN_CURSO).")
+    except (errors.UniqueViolation, errors.CheckViolation):
+        flash("No se pudo cargar el servicio (¿repetido en el mismo segundo o cantidad inválida?).")
+    return redirect(request.referrer or url_for("citas"))
+
+
+@app.post("/citas/<int:id_cita>/finalizar")
+@roles_required(*RECEP)
+def finalizar(id_cita):
+    pagado = request.form.get("pagado") == "si"
+    with db.cursor(commit=True) as cur:
+        cur.execute(
+            "SELECT tc.costo, COALESCE(cv.descuento, 0) AS pct "
+            "FROM cita_medica ci JOIN tipo_consulta tc ON tc.id_tipo = ci.id_tipo "
+            "LEFT JOIN conveniado cn ON cn.cedula = ci.cedula "
+            "LEFT JOIN convenio cv ON cv.id_convenio = cn.id_convenio AND ci.fecha BETWEEN cv.fecha_inicio AND cv.fecha_fin "
+            "WHERE ci.id_cita = %s AND ci.id_estado = (SELECT id_estado FROM estado_cita WHERE nombre = 'EN_CURSO')", (id_cita,))
+        c = cur.fetchone()
+        if not c:
+            flash("Solo se pueden finalizar citas EN_CURSO.")
+            return redirect(request.referrer or url_for("citas"))
+        descuento = (c["costo"] * c["pct"] / 100).quantize(Decimal("0.01"))
+        cur.execute("UPDATE cita_medica SET id_estado = (SELECT id_estado FROM estado_cita WHERE nombre = 'FINALIZADA') "
+                    "WHERE id_cita = %s", (id_cita,))
+        cur.execute("INSERT INTO factura (id_cita, costo_consulta, descuento, estado_pago) VALUES (%s, %s, %s, %s) "
+                    "RETURNING id_factura", (id_cita, c["costo"], descuento, "PAGADA" if pagado else "PENDIENTE"))
+        id_factura = cur.fetchone()["id_factura"]
+        cur.execute("SELECT total FROM v_factura WHERE id_factura = %s", (id_factura,))
+        total = cur.fetchone()["total"]
+        if not pagado:
+            cur.execute("INSERT INTO deuda (id_factura, id_deuda, saldo_pendiente) VALUES (%s, 1, %s)", (id_factura, total))
+    flash(f"Factura #{id_factura} generada. Total: {total}" + ("" if pagado else " (registrada como deuda)."))
+    return redirect(request.referrer or url_for("citas"))
+
+
+# ---------- administrador ----------
+@app.route("/admin/costos", methods=["GET", "POST"])
+@roles_required("ADMINISTRADOR")
+def admin_costos():
+    if request.method == "POST":
+        try:
+            db.execute("UPDATE tipo_consulta SET costo = %s WHERE id_tipo = %s", (request.form["costo"], request.form["id_tipo"]))
+            flash("Costo actualizado.")
+        except errors.CheckViolation:
+            flash("El costo no puede ser negativo.")
+    campos = [campo("id_tipo", "Tipo de consulta", options=tipos_consulta()),
+              campo("costo", "Nuevo costo", type="number", step="0.01", min="0")]
+    return render_template("form.html", titulo="Modificar costo de consulta", campos=campos, accion=url_for("admin_costos"))
+
+
+@app.route("/admin/convenios", methods=["GET", "POST"])
+@roles_required("ADMINISTRADOR")
+def admin_convenios():
+    if request.method == "POST":
+        f = request.form
+        try:
+            db.execute("UPDATE convenio SET descuento = %s, beneficios = COALESCE(NULLIF(%s, ''), beneficios) "
+                       "WHERE id_convenio = %s", (f["descuento"], f.get("beneficios", ""), f["id_convenio"]))
+            flash("Convenio actualizado.")
+        except errors.CheckViolation:
+            flash("El descuento debe estar entre 0 y 100.")
+    convs = catalogo("SELECT id_convenio, nombre_empresa FROM convenio ORDER BY nombre_empresa", "id_convenio", "nombre_empresa")
+    campos = [campo("id_convenio", "Convenio", options=convs),
+              campo("descuento", "Descuento (%)", type="number", step="0.01", min="0", max="100"),
+              campo("beneficios", "Beneficios (vacío = no cambiar)", required=False)]
+    return render_template("form.html", titulo="Definir descuentos y beneficios de convenios", campos=campos,
+                           accion=url_for("admin_convenios"))
+
+
+# ---------- reprogramar cita ----------
+@app.route("/citas/<int:id_cita>/reprogramar", methods=["GET", "POST"])
+@roles_required(*RECEP)
+def reprogramar(id_cita):
+    c = db.fetch_one("SELECT ci.id_medico, ci.fecha, ci.hora_programada::text AS hora FROM cita_medica ci "
+                     "JOIN estado_cita e ON e.id_estado = ci.id_estado WHERE ci.id_cita = %s AND e.nombre = 'PROGRAMADA'", (id_cita,))
+    if not c:
+        flash("Solo se pueden reprogramar citas PROGRAMADAS.")
+        return redirect(url_for("citas"))
+    if request.method == "POST":
+        f = request.form
+        if not medico_disponible(f["id_medico"], f["fecha"], f["hora"]):
+            flash("El médico no atiende en ese día y hora.")
+        else:
+            try:
+                db.execute("UPDATE cita_medica SET id_medico = %s, fecha = %s, hora_programada = %s WHERE id_cita = %s",
+                           (f["id_medico"], f["fecha"], f["hora"], id_cita))
+                flash("Cita reprogramada.")
+                return redirect(url_for("citas", fecha=f["fecha"]))
+            except errors.UniqueViolation:
+                flash("Ese médico ya tiene una cita a esa hora.")
+    campos = [campo("id_medico", "Médico", options=medicos(), value=c["id_medico"]),
+              campo("fecha", "Fecha", type="date", value=c["fecha"]),
+              campo("hora", "Hora", type="time", value=(c["hora"] or "")[:5])]
+    return render_template("form.html", titulo="Reprogramar cita", campos=campos, accion=request.path)
+
+
+# ---------- deudas ----------
+@app.route("/deudas")
+@roles_required(*RECEP)
+def deudas():
+    f = db.fetch_all(
+        "SELECT d.id_factura, d.id_deuda, p.cedula, p.primer_nombre || ' ' || p.primer_apellido AS paciente, "
+        "       d.fecha_registro, d.saldo_pendiente "
+        "FROM deuda d JOIN factura f ON f.id_factura = d.id_factura JOIN cita_medica ci ON ci.id_cita = f.id_cita "
+        "JOIN paciente p ON p.cedula = ci.cedula WHERE d.estado = 'ABIERTA' ORDER BY d.fecha_registro, d.id_factura")
+    return render_template("deudas.html", deudas=f)
+
+
+@app.post("/deudas/<int:id_factura>/<int:id_deuda>/abonar")
+@roles_required(*RECEP)
+def abonar(id_factura, id_deuda):
+    try:
+        monto = Decimal(request.form["monto"])
+    except Exception:
+        flash("Monto inválido.")
+        return redirect(url_for("deudas"))
+    with db.cursor(commit=True) as cur:
+        cur.execute("SELECT saldo_pendiente FROM deuda WHERE id_factura = %s AND id_deuda = %s AND estado = 'ABIERTA' FOR UPDATE",
+                    (id_factura, id_deuda))
+        d = cur.fetchone()
+        if not d:
+            flash("La deuda no existe o ya está pagada.")
+        elif monto <= 0 or monto > d["saldo_pendiente"]:
+            flash("El abono debe ser mayor que 0 y no superar el saldo pendiente.")
+        else:
+            nuevo = d["saldo_pendiente"] - monto
+            cur.execute("UPDATE deuda SET saldo_pendiente = %s, estado = CASE WHEN %s = 0 THEN 'PAGADA' ELSE 'ABIERTA' END "
+                        "WHERE id_factura = %s AND id_deuda = %s", (nuevo, nuevo, id_factura, id_deuda))
+            if nuevo == 0:
+                cur.execute("UPDATE factura SET estado_pago = 'PAGADA' WHERE id_factura = %s", (id_factura,))
+            flash("Deuda saldada." if nuevo == 0 else f"Abono registrado. Saldo pendiente: {nuevo}")
+    return redirect(url_for("deudas"))
+
+
+# ---------- administrador: médicos, especialidades y horarios ----------
+@app.route("/admin/medicos")
+@roles_required(*ADMIN)
+def admin_medicos():
+    f = db.fetch_all(
+        "SELECT m.id_medico, m.primer_nombre || ' ' || m.primer_apellido || COALESCE(' ' || m.segundo_apellido, '') AS medico, "
+        "       COALESCE(STRING_AGG(e.nombre, ', ' ORDER BY e.nombre), '—') AS especialidades "
+        "FROM medico m LEFT JOIN medico_especialidad me ON me.id_medico = m.id_medico "
+        "LEFT JOIN especialidad e ON e.id_especialidad = me.id_especialidad "
+        "GROUP BY m.id_medico ORDER BY m.primer_apellido, m.primer_nombre")
+    acc = [[{"label": "Editar", "url": url_for("medico_form", id_medico=x["id_medico"])},
+            {"label": "Horarios", "url": url_for("medico_horarios", id_medico=x["id_medico"])},
+            {"label": "Eliminar", "url": url_for("medico_eliminar", id_medico=x["id_medico"]), "post": True,
+             "confirm": "¿Eliminar a este médico?"}] for x in f]
+    return render_template("tabla.html", titulo="Médicos", filtros=[], enlace=("Nuevo médico", url_for("medico_form")),
+                           tablas=[{"columnas": ["Médico", "Especialidades"], "filas": [[x["medico"], x["especialidades"]] for x in f],
+                                    "acciones": acc}])
+
+
+@app.route("/admin/medicos/nuevo", methods=["GET", "POST"])
+@app.route("/admin/medicos/<int:id_medico>/editar", methods=["GET", "POST"])
+@roles_required(*ADMIN)
+def medico_form(id_medico=None):
+    actual = None
+    if id_medico:
+        actual = db.fetch_one("SELECT * FROM medico WHERE id_medico = %s", (id_medico,))
+        if not actual:
+            abort(404)
+        actual["especialidades"] = [r["id_especialidad"] for r in db.fetch_all(
+            "SELECT id_especialidad FROM medico_especialidad WHERE id_medico = %s", (id_medico,))]
+    if request.method == "POST":
+        f = request.form
+        esp = f.getlist("especialidades")
+        if not esp:
+            flash("Selecciona al menos una especialidad.")
+        else:
+            datos = (f["primer_nombre"], _vacio(f.get("segundo_nombre")), f["primer_apellido"], _vacio(f.get("segundo_apellido")))
+            with db.cursor(commit=True) as cur:
+                if id_medico:
+                    cur.execute("UPDATE medico SET primer_nombre=%s, segundo_nombre=%s, primer_apellido=%s, segundo_apellido=%s "
+                                "WHERE id_medico=%s", datos + (id_medico,))
+                    cur.execute("DELETE FROM medico_especialidad WHERE id_medico = %s", (id_medico,))
+                    destino = id_medico
+                else:
+                    cur.execute("INSERT INTO medico (primer_nombre, segundo_nombre, primer_apellido, segundo_apellido) "
+                                "VALUES (%s,%s,%s,%s) RETURNING id_medico", datos)
+                    destino = cur.fetchone()["id_medico"]
+                for e in esp:
+                    cur.execute("INSERT INTO medico_especialidad (id_medico, id_especialidad) VALUES (%s,%s)", (destino, e))
+            flash("Médico guardado.")
+            return redirect(url_for("admin_medicos"))
+        actual = {**(actual or {}), **{k: f.get(k) for k in ("primer_nombre", "segundo_nombre", "primer_apellido", "segundo_apellido")},
+                  "especialidades": [int(x) for x in esp]}
+    v = (lambda k: (actual or {}).get(k))
+    campos = [campo("primer_nombre", "Primer nombre", value=v("primer_nombre")),
+              campo("segundo_nombre", "Segundo nombre", required=False, value=v("segundo_nombre")),
+              campo("primer_apellido", "Primer apellido", value=v("primer_apellido")),
+              campo("segundo_apellido", "Segundo apellido", required=False, value=v("segundo_apellido")),
+              campo("especialidades", "Especialidades (Ctrl para varias)", options=especialidades(),
+                    multiple=True, value=v("especialidades") or [])]
+    return render_template("form.html", titulo="Editar médico" if id_medico else "Nuevo médico", campos=campos, accion=request.path)
+
+
+@app.post("/admin/medicos/<int:id_medico>/eliminar")
+@roles_required(*ADMIN)
+def medico_eliminar(id_medico):
+    try:
+        n = db.execute("DELETE FROM medico WHERE id_medico = %s", (id_medico,))
+        flash("Médico eliminado." if n else "El médico no existe.")
+    except errors.ForeignKeyViolation:
+        flash("No se puede eliminar: el médico tiene citas registradas.")
+    return redirect(url_for("admin_medicos"))
+
+
+@app.route("/admin/medicos/<int:id_medico>/horarios", methods=["GET", "POST"])
+@roles_required(*ADMIN)
+def medico_horarios(id_medico):
+    m = db.fetch_one("SELECT primer_nombre || ' ' || primer_apellido AS nombre FROM medico WHERE id_medico = %s", (id_medico,))
+    if not m:
+        abort(404)
+    if request.method == "POST":
+        f = request.form
+        try:
+            db.execute("INSERT INTO horario (id_medico, id_horario, dia_semana, hora_inicio, hora_fin) "
+                       "SELECT %s, COALESCE(MAX(id_horario), 0) + 1, %s, %s, %s FROM horario WHERE id_medico = %s",
+                       (id_medico, f["dia_semana"], f["hora_inicio"], f["hora_fin"], id_medico))
+            flash("Horario agregado.")
+        except errors.CheckViolation:
+            flash("La hora final debe ser posterior a la inicial.")
+    h = db.fetch_all("SELECT id_horario, dia_semana, hora_inicio, hora_fin FROM horario WHERE id_medico = %s "
+                     "ORDER BY dia_semana, hora_inicio", (id_medico,))
+    campos = [campo("dia_semana", "Día", options=list(DIAS.items())), campo("hora_inicio", "Desde", type="time"),
+              campo("hora_fin", "Hasta", type="time")]
+    acc = [[{"label": "Eliminar", "url": url_for("horario_eliminar", id_medico=id_medico, id_horario=x["id_horario"]),
+             "post": True, "confirm": "¿Eliminar este horario?"}] for x in h]
+    return render_template("form.html", titulo="Horarios de " + m["nombre"], campos=campos, accion=request.path,
+                           tablas=[{"columnas": ["Día", "Desde", "Hasta"],
+                                    "filas": [[DIAS[x["dia_semana"]], x["hora_inicio"], x["hora_fin"]] for x in h], "acciones": acc}])
+
+
+@app.post("/admin/medicos/<int:id_medico>/horarios/<int:id_horario>/eliminar")
+@roles_required(*ADMIN)
+def horario_eliminar(id_medico, id_horario):
+    db.execute("DELETE FROM horario WHERE id_medico = %s AND id_horario = %s", (id_medico, id_horario))
+    flash("Horario eliminado.")
+    return redirect(url_for("medico_horarios", id_medico=id_medico))
+
+
+# ---------- administrador: catálogos (SQL estático por entidad, sin construir consultas) ----------
+TIPOS_SERVICIO = [(t, t.replace("_", " ").title()) for t in ("LABORATORIO", "FISIOTERAPIA", "RAYOS_X", "VACUNACION", "OTRO")]
+CATALOGOS = {
+    "especialidades": dict(
+        titulo="Especialidades", columnas=["Nombre"],
+        campos=[campo("nombre", "Nombre")],
+        listar="SELECT id_especialidad AS id, nombre FROM especialidad ORDER BY nombre",
+        obtener="SELECT nombre FROM especialidad WHERE id_especialidad = %(id)s",
+        insertar="INSERT INTO especialidad (nombre) VALUES (%(nombre)s)",
+        actualizar="UPDATE especialidad SET nombre = %(nombre)s WHERE id_especialidad = %(id)s",
+        eliminar="DELETE FROM especialidad WHERE id_especialidad = %(id)s"),
+    "aseguradoras": dict(
+        titulo="Aseguradoras", columnas=["Nombre"],
+        campos=[campo("nombre", "Nombre")],
+        listar="SELECT id_aseguradora AS id, nombre FROM aseguradora ORDER BY nombre",
+        obtener="SELECT nombre FROM aseguradora WHERE id_aseguradora = %(id)s",
+        insertar="INSERT INTO aseguradora (nombre) VALUES (%(nombre)s)",
+        actualizar="UPDATE aseguradora SET nombre = %(nombre)s WHERE id_aseguradora = %(id)s",
+        eliminar="DELETE FROM aseguradora WHERE id_aseguradora = %(id)s"),
+    "tipos-consulta": dict(
+        titulo="Tipos de consulta", columnas=["Nombre", "Costo"],
+        campos=[campo("nombre", "Nombre"), campo("costo", "Costo", type="number", step="0.01", min="0")],
+        listar="SELECT id_tipo AS id, nombre, costo FROM tipo_consulta ORDER BY id_tipo",
+        obtener="SELECT nombre, costo FROM tipo_consulta WHERE id_tipo = %(id)s",
+        insertar="INSERT INTO tipo_consulta (nombre, costo) VALUES (%(nombre)s, %(costo)s)",
+        actualizar="UPDATE tipo_consulta SET nombre = %(nombre)s, costo = %(costo)s WHERE id_tipo = %(id)s",
+        eliminar="DELETE FROM tipo_consulta WHERE id_tipo = %(id)s"),
+    "servicios": dict(
+        titulo="Servicios adicionales", columnas=["Nombre", "Tipo", "Descripción", "Costo"],
+        campos=[campo("nombre", "Nombre"), campo("tipo", "Tipo", options=TIPOS_SERVICIO),
+                campo("descripcion", "Descripción", required=False), campo("costo", "Costo", type="number", step="0.01", min="0")],
+        listar="SELECT id_servicio AS id, nombre, tipo, descripcion, costo FROM servicio_extra ORDER BY tipo, nombre",
+        obtener="SELECT nombre, tipo, descripcion, costo FROM servicio_extra WHERE id_servicio = %(id)s",
+        insertar="INSERT INTO servicio_extra (nombre, tipo, descripcion, costo) VALUES (%(nombre)s, %(tipo)s, %(descripcion)s, %(costo)s)",
+        actualizar="UPDATE servicio_extra SET nombre = %(nombre)s, tipo = %(tipo)s, descripcion = %(descripcion)s, costo = %(costo)s "
+                   "WHERE id_servicio = %(id)s",
+        eliminar="DELETE FROM servicio_extra WHERE id_servicio = %(id)s"),
+    "convenios": dict(
+        titulo="Convenios", columnas=["Empresa", "Beneficios", "Descuento %", "Inicio", "Fin"],
+        campos=[campo("nombre_empresa", "Empresa"), campo("beneficios", "Beneficios", required=False),
+                campo("descuento", "Descuento (%)", type="number", step="0.01", min="0", max="100"),
+                campo("fecha_inicio", "Inicio", type="date"), campo("fecha_fin", "Fin", type="date")],
+        listar="SELECT id_convenio AS id, nombre_empresa, beneficios, descuento, fecha_inicio, fecha_fin FROM convenio ORDER BY nombre_empresa",
+        obtener="SELECT nombre_empresa, beneficios, descuento, fecha_inicio, fecha_fin FROM convenio WHERE id_convenio = %(id)s",
+        insertar="INSERT INTO convenio (nombre_empresa, beneficios, descuento, fecha_inicio, fecha_fin) "
+                 "VALUES (%(nombre_empresa)s, %(beneficios)s, %(descuento)s, %(fecha_inicio)s, %(fecha_fin)s)",
+        actualizar="UPDATE convenio SET nombre_empresa = %(nombre_empresa)s, beneficios = %(beneficios)s, descuento = %(descuento)s, "
+                   "fecha_inicio = %(fecha_inicio)s, fecha_fin = %(fecha_fin)s WHERE id_convenio = %(id)s",
+        eliminar="DELETE FROM convenio WHERE id_convenio = %(id)s"),
+}
+
+
+def _cat(clave):
+    if clave not in CATALOGOS:
+        abort(404)
+    return CATALOGOS[clave]
+
+
+@app.route("/admin/catalogos")
+@roles_required(*ADMIN)
+def catalogos_indice():
+    return render_template("catalogos.html", catalogos=[(k, v["titulo"]) for k, v in CATALOGOS.items()])
+
+
+@app.route("/admin/catalogos/<clave>")
+@roles_required(*ADMIN)
+def catalogo_lista(clave):
+    c = _cat(clave)
+    f = db.fetch_all(c["listar"])
+    acc = [[{"label": "Editar", "url": url_for("catalogo_form", clave=clave, id=x["id"])},
+            {"label": "Eliminar", "url": url_for("catalogo_eliminar", clave=clave, id=x["id"]), "post": True,
+             "confirm": "¿Eliminar este registro?"}] for x in f]
+    return render_template("tabla.html", titulo=c["titulo"], filtros=[], enlace=("Nuevo registro", url_for("catalogo_form", clave=clave)),
+                           tablas=[{"columnas": c["columnas"], "filas": [[v for k, v in x.items() if k != "id"] for x in f], "acciones": acc}])
+
+
+@app.route("/admin/catalogos/<clave>/nuevo", methods=["GET", "POST"])
+@app.route("/admin/catalogos/<clave>/<int:id>/editar", methods=["GET", "POST"])
+@roles_required(*ADMIN)
+def catalogo_form(clave, id=None):
+    c = _cat(clave)
+    actual = None
+    if id is not None:
+        actual = db.fetch_one(c["obtener"], {"id": id})
+        if not actual:
+            abort(404)
+    if request.method == "POST":
+        datos = {k["name"]: _vacio(request.form.get(k["name"])) for k in c["campos"]}
+        try:
+            db.execute(c["actualizar"] if id is not None else c["insertar"], {**datos, "id": id})
+            flash("Registro guardado.")
+            return redirect(url_for("catalogo_lista", clave=clave))
+        except errors.UniqueViolation:
+            flash("Ya existe un registro con ese nombre.")
+        except (errors.CheckViolation, errors.NotNullViolation):
+            flash("Datos inválidos (revisa rangos y campos obligatorios).")
+        actual = datos
+    campos = [{**k, "value": (actual or {}).get(k["name"])} for k in c["campos"]]
+    return render_template("form.html", titulo=("Editar – " if id is not None else "Nuevo – ") + c["titulo"],
+                           campos=campos, accion=request.path)
+
+
+@app.post("/admin/catalogos/<clave>/<int:id>/eliminar")
+@roles_required(*ADMIN)
+def catalogo_eliminar(clave, id):
+    c = _cat(clave)
+    try:
+        n = db.execute(c["eliminar"], {"id": id})
+        flash("Registro eliminado." if n else "El registro no existe.")
+    except errors.ForeignKeyViolation:
+        flash("No se puede eliminar: está en uso por otros registros.")
+    return redirect(url_for("catalogo_lista", clave=clave))
+
+
+
+# ---------- reportes ----------
+@app.route("/reportes/servicios")
+@roles_required(*REPORTES)
+def rep_servicios():
+    s = db.fetch_all("SELECT nombre, tipo, descripcion, costo FROM servicio_extra ORDER BY tipo, nombre")
+    e = db.fetch_all("SELECT e.nombre AS especialidad, m.primer_nombre || ' ' || m.primer_apellido AS medico "
+                     "FROM especialidad e LEFT JOIN medico_especialidad me ON me.id_especialidad = e.id_especialidad "
+                     "LEFT JOIN medico m ON m.id_medico = me.id_medico ORDER BY e.nombre, m.primer_apellido")
+    return render_template("tabla.html", titulo="Servicios y especialidades disponibles", filtros=[], tablas=[
+        {"titulo": "Servicios adicionales", "columnas": ["Servicio", "Tipo", "Descripción", "Costo"],
+         "filas": [[x["nombre"], x["tipo"], x["descripcion"], x["costo"]] for x in s]},
+        {"titulo": "Especialidades y médicos", "columnas": ["Especialidad", "Médico"],
+         "filas": [[x["especialidad"], x["medico"] or "—"] for x in e]},
+    ])
+
+
+@app.route("/reportes/citas-paciente")
+@roles_required(*REPORTES, "RECEPCIONISTA")
+def rep_citas_paciente():
+    ced = request.args.get("cedula", "").strip()
+    filas = []
+    if ced:
+        filas = db.fetch_all(
+            "SELECT ci.fecha, COALESCE(ci.hora_programada::text, 'Turno ' || ci.numero_turno) AS cuando, "
+            "       m.primer_nombre || ' ' || m.primer_apellido AS medico, tc.nombre AS tipo, e.nombre AS estado "
+            "FROM cita_medica ci JOIN medico m ON m.id_medico = ci.id_medico "
+            "JOIN tipo_consulta tc ON tc.id_tipo = ci.id_tipo JOIN estado_cita e ON e.id_estado = ci.id_estado "
+            "WHERE ci.cedula = %s ORDER BY ci.fecha DESC, ci.hora_programada DESC", (ced,))
+    return render_template("tabla.html", titulo="Citas de un paciente", filtros=[campo("cedula", "Cédula", value=ced)],
+                           tablas=[{"columnas": ["Fecha", "Hora/Turno", "Médico", "Consulta", "Estado"],
+                                    "filas": [[x["fecha"], x["cuando"], x["medico"], x["tipo"], x["estado"]] for x in filas]}])
+
+
+@app.route("/reportes/ingresos-mensuales")
+@roles_required(*REPORTES)
+def rep_ingresos():
+    anio = request.args.get("anio") or date.today().year
+    f = db.fetch_all(
+        "SELECT to_char(cs.fecha, 'YYYY-MM') AS mes, SUM(se.costo * cs.cantidad) AS ingresos, SUM(cs.cantidad) AS unidades "
+        "FROM cita_servicio cs JOIN servicio_extra se ON se.id_servicio = cs.id_servicio "
+        "WHERE EXTRACT(YEAR FROM cs.fecha) = %s GROUP BY 1 ORDER BY 1", (anio,))
+    return render_template("tabla.html", titulo="Ingresos mensuales por servicios adicionales",
+                           filtros=[campo("anio", "Año", type="number", value=anio)],
+                           tablas=[{"columnas": ["Mes", "Ingresos", "Unidades"],
+                                    "filas": [[x["mes"], x["ingresos"], x["unidades"]] for x in f]}])
+
+
+@app.route("/reportes/estadisticas")
+@roles_required(*REPORTES)
+def rep_estadisticas():
+    hoy = date.today()
+    ini = request.args.get("desde") or str(hoy.replace(day=1))
+    fin = request.args.get("hasta") or str(hoy)
+    p = {"ini": ini, "fin": fin, "slot": MINUTOS_POR_CITA}
+    ocup = db.fetch_all(
+        "SELECT m.primer_nombre || ' ' || m.primer_apellido AS medico, COALESCE(c.citas, 0) AS citas, "
+        "  ROUND(100.0 * COALESCE(c.citas, 0) * %(slot)s / "
+        "        NULLIF(h.min_sem * GREATEST(((%(fin)s::date - %(ini)s::date) + 1) / 7.0, 1), 0), 1) AS ocupacion "
+        "FROM medico m "
+        "LEFT JOIN (SELECT id_medico, SUM(EXTRACT(EPOCH FROM (hora_fin - hora_inicio)) / 60) AS min_sem "
+        "           FROM horario GROUP BY id_medico) h ON h.id_medico = m.id_medico "
+        "LEFT JOIN (SELECT ci.id_medico, COUNT(*) AS citas FROM cita_medica ci "
+        "           JOIN estado_cita e ON e.id_estado = ci.id_estado "
+        "           WHERE ci.fecha BETWEEN %(ini)s AND %(fin)s AND e.nombre NOT IN ('CANCELADA', 'NO_ASISTIO') "
+        "           GROUP BY ci.id_medico) c ON c.id_medico = m.id_medico "
+        "ORDER BY ocupacion DESC NULLS LAST", p)
+    top = db.fetch_all(
+        "SELECT se.nombre, SUM(cs.cantidad) AS veces FROM cita_servicio cs "
+        "JOIN servicio_extra se ON se.id_servicio = cs.id_servicio "
+        "WHERE cs.fecha BETWEEN %(ini)s AND %(fin)s GROUP BY se.nombre ORDER BY veces DESC, se.nombre", p)
+    cons = db.fetch_all(
+        "SELECT tc.nombre, COUNT(*) AS veces FROM cita_medica ci JOIN tipo_consulta tc ON tc.id_tipo = ci.id_tipo "
+        "WHERE ci.fecha BETWEEN %(ini)s AND %(fin)s GROUP BY tc.nombre ORDER BY veces DESC, tc.nombre", p)
+    canc = db.fetch_one(
+        "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE e.nombre = 'CANCELADA') AS canceladas, "
+        "ROUND(100.0 * COUNT(*) FILTER (WHERE e.nombre = 'CANCELADA') / NULLIF(COUNT(*), 0), 1) AS tasa "
+        "FROM cita_medica ci JOIN estado_cita e ON e.id_estado = ci.id_estado "
+        "WHERE ci.fecha BETWEEN %(ini)s AND %(fin)s", p)
+    filtros = [campo("desde", "Desde", type="date", value=ini), campo("hasta", "Hasta", type="date", value=fin)]
+    return render_template("tabla.html", titulo="Estadísticas del centro médico", filtros=filtros, tablas=[
+        {"titulo": f"Ocupación de médicos (cita = {MINUTOS_POR_CITA} min)", "columnas": ["Médico", "Citas atendidas/programadas", "Ocupación %"],
+         "filas": [[x["medico"], x["citas"], x["ocupacion"] if x["ocupacion"] is not None else "—"] for x in ocup]},
+        {"titulo": "Servicios adicionales más solicitados", "columnas": ["Servicio", "Unidades"],
+         "filas": [[x["nombre"], x["veces"]] for x in top]},
+        {"titulo": "Tipos de consulta más solicitados", "columnas": ["Consulta", "Citas"],
+         "filas": [[x["nombre"], x["veces"]] for x in cons]},
+        {"titulo": "Tasa de cancelación", "columnas": ["Citas", "Canceladas", "Tasa %"],
+         "filas": [[canc["total"], canc["canceladas"], canc["tasa"] if canc["tasa"] is not None else "—"]]},
+    ])
+
+
+if __name__ == "__main__":
+    app.run(debug=True)

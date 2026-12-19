@@ -1,0 +1,122 @@
+"""Prueba de humo: recorre las rutas principales de cada perfil.
+USAR SOLO EN UNA BASE DE PRUEBA VACÍA (crea usuarios y datos de ejemplo):
+    createdb salud_vital_test  y cargar los 4 scripts SQL
+    DB_NAME=salud_vital_test SECRET_KEY=x python smoke_test.py
+"""
+import os
+import sys
+
+os.environ.setdefault("SECRET_KEY", "x")
+sys.path.insert(0, os.path.dirname(__file__))
+import db  # noqa: E402
+from werkzeug.security import generate_password_hash  # noqa: E402
+
+for u, r in [("recep", "RECEPCIONISTA"), ("admin", "ADMINISTRADOR"), ("dir", "DIRECCION")]:
+    db.execute("INSERT INTO usuario (username, password_hash, id_rol) SELECT %s, %s, id_rol FROM rol WHERE nombre = %s "
+               "ON CONFLICT (username) DO NOTHING", (u, generate_password_hash("clave123"), r))
+from app import app  # noqa: E402
+
+fallos = []
+
+
+def sesion(u):
+    c = app.test_client()
+    c.get("/login")
+    with c.session_transaction() as s:
+        tok = s["csrf"]
+    r = c.post("/login", data={"username": u, "password": "clave123", "csrf_token": tok})
+    assert r.status_code == 302, u
+    with c.session_transaction() as s:
+        c.tok = s["csrf"]
+    return c
+
+
+def ok(c, path, method="get", data=None, txt=None, status=200):
+    if method == "post":
+        data = {**(data or {}), "csrf_token": c.tok}
+    r = getattr(c, method)(path, data=data, follow_redirects=True) if status == 200 else getattr(c, method)(path, data=data)
+    body = r.get_data(as_text=True)
+    bien = r.status_code == status and (txt is None or txt in body)
+    print("OK  " if bien else "FAIL", method.upper(), path, "" if bien else (r.status_code, body[:300]))
+    if not bien:
+        fallos.append(path)
+    return body
+
+
+def una(sql, p=None):
+    return db.fetch_one(sql, p)
+
+
+r = sesion("recep")
+for p in ["/", "/medicos", "/medicos?especialidad=2", "/costos", "/calcular", "/pacientes", "/pacientes/nuevo", "/citas",
+          "/citas/nueva", "/citas/sin-cita", "/deudas", "/reportes/citas-paciente?cedula=2222222222"]:
+    ok(r, p)
+ok(r, "/calcular", "post", {"cedula": "3333333333", "id_tipo": "1"}, "Total consulta")
+# CSRF: un POST sin token debe rechazarse
+assert r.post("/pacientes/1111111111/eliminar", data={}).status_code == 400, "CSRF no protege"
+print("OK   CSRF rechaza POST sin token")
+# pacientes: crear, editar, duplicado, eliminar
+nuevo = {"cedula": "4444444444", "primer_nombre": "Ana", "primer_apellido": "Ruiz", "ciudad": "Tuluá",
+         "tipo_paciente": "AFILIADO", "num_afiliacion": "AF-9", "id_aseguradora": "2", "telefono": "3150000000, 3160000000"}
+ok(r, "/pacientes/nuevo", "post", nuevo, "Paciente registrado")
+ok(r, "/pacientes/nuevo", "post", nuevo, "Ya existe")
+ok(r, "/pacientes/4444444444/editar", txt="3150000000")
+ok(r, "/pacientes/4444444444/editar", "post", {**nuevo, "ciudad": "Buga", "telefono": "3170000000"}, "Paciente actualizado")
+assert una("SELECT ciudad FROM paciente WHERE cedula='4444444444'")["ciudad"] == "Buga"
+ok(r, "/pacientes/2222222222/eliminar", "post", txt="tiene citas")
+# citas
+base = {"cedula": "4444444444", "id_tipo": "1", "id_medico": "1", "hora": "09:00"}
+ok(r, "/citas/nueva", "post", {**base, "fecha": "2026-12-21"}, "Cita agendada")  # lunes
+ok(r, "/citas/nueva", "post", {**base, "fecha": "2026-12-21"}, "ya tiene una cita")
+ok(r, "/citas/nueva", "post", {**base, "fecha": "2026-12-22"}, "no atiende")
+cid = una("SELECT MAX(id_cita) AS i FROM cita_medica")["i"]
+ok(r, f"/citas/{cid}/reprogramar", txt="Reprogramar")
+ok(r, f"/citas/{cid}/reprogramar", "post", {"id_medico": "1", "fecha": "2026-12-28", "hora": "10:00"}, "reprogramada")
+ok(r, f"/citas/{cid}/llegada", "post", txt="Llegada registrada")
+ok(r, f"/citas/{cid}/servicio", "post", {"id_servicio": "1", "cantidad": "2"}, "Servicio cargado")
+ok(r, f"/citas/{cid}/finalizar", "post", {}, "Factura #")
+f = una("SELECT d.id_factura, d.saldo_pendiente FROM deuda d JOIN factura f USING (id_factura) WHERE f.id_cita = %s", (cid,))
+ok(r, "/deudas", txt="Deudas pendientes")
+ok(r, f"/deudas/{f['id_factura']}/1/abonar", "post", {"monto": "999999999"}, "no superar")
+ok(r, f"/deudas/{f['id_factura']}/1/abonar", "post", {"monto": "40000"}, "Abono registrado")
+ok(r, f"/deudas/{f['id_factura']}/1/abonar", "post", {"monto": str(f["saldo_pendiente"] - 40000)}, "saldada")
+assert una("SELECT estado_pago FROM factura WHERE id_factura=%s", (f["id_factura"],))["estado_pago"] == "PAGADA"
+# sin cita: turnos consecutivos (se agrega un horario de todo el día para hoy)
+db.execute("INSERT INTO horario (id_medico, id_horario, dia_semana, hora_inicio, hora_fin) "
+           "SELECT 1, 99, EXTRACT(ISODOW FROM CURRENT_DATE), '00:00', '23:59' ON CONFLICT DO NOTHING")
+ok(r, "/citas/sin-cita", "post", {"cedula": "1111111111", "id_tipo": "4", "id_medico": "1"}, "Turno n")
+ok(r, "/citas/sin-cita", "post", {"cedula": "1111111111", "id_tipo": "4", "id_medico": "1"}, "Turno n")
+print("403 recep en admin/reportes:", r.get("/admin/costos").status_code, r.get("/reportes/estadisticas").status_code)
+# administrador
+a = sesion("admin")
+ok(a, "/admin/costos", "post", {"id_tipo": "1", "costo": "55000"}, "Costo actualizado")
+ok(a, "/admin/convenios", "post", {"id_convenio": "1", "descuento": "25", "beneficios": ""}, "Convenio actualizado")
+ok(a, "/admin/medicos", txt="Médicos")
+ok(a, "/admin/medicos/nuevo", "post", {"primer_nombre": "Rosa", "primer_apellido": "Luna", "especialidades": ["1", "3"]}, "Médico guardado")
+mid = una("SELECT MAX(id_medico) AS i FROM medico")["i"]
+ok(a, f"/admin/medicos/{mid}/editar", txt="Rosa")
+ok(a, f"/admin/medicos/{mid}/editar", "post", {"primer_nombre": "Rosa", "primer_apellido": "Luna", "especialidades": ["3"]}, "Médico guardado")
+ok(a, f"/admin/medicos/{mid}/horarios", "post", {"dia_semana": "2", "hora_inicio": "08:00", "hora_fin": "12:00"}, "Horario agregado")
+ok(a, f"/admin/medicos/{mid}/horarios", "post", {"dia_semana": "2", "hora_inicio": "12:00", "hora_fin": "08:00"}, "posterior")
+ok(a, f"/admin/medicos/{mid}/horarios/1/eliminar", "post", txt="Horario eliminado")
+ok(a, "/admin/medicos/1/eliminar", "post", txt="tiene citas")
+ok(a, f"/admin/medicos/{mid}/eliminar", "post", txt="Médico eliminado")
+ok(a, "/admin/catalogos", txt="Catálogos")
+for k, d in {"especialidades": {"nombre": "Dermatología"}, "aseguradoras": {"nombre": "Salud Total"},
+             "tipos-consulta": {"nombre": "Control", "costo": "30000"},
+             "servicios": {"nombre": "Ecografía", "tipo": "OTRO", "descripcion": "", "costo": "90000"},
+             "convenios": {"nombre_empresa": "Acme", "beneficios": "", "descuento": "10", "fecha_inicio": "2026-01-01", "fecha_fin": "2026-12-31"}}.items():
+    ok(a, f"/admin/catalogos/{k}", txt="Nuevo registro")
+    ok(a, f"/admin/catalogos/{k}/nuevo", "post", d, "Registro guardado")
+    ok(a, f"/admin/catalogos/{k}/nuevo", "post", d, "Registro guardado" if k == "convenios" else "Ya existe")
+ok(a, "/admin/catalogos/especialidades/1/eliminar", "post", txt="en uso")
+ok(a, "/admin/catalogos/tipos-consulta/1/eliminar", "post", txt="en uso")
+ok(a, "/admin/catalogos/inexistente", status=404)
+# dirección
+d = sesion("dir")
+for p in ["/reportes/servicios", "/reportes/citas-paciente?cedula=2222222222", "/reportes/ingresos-mensuales?anio=2026",
+          "/reportes/estadisticas", "/reportes/estadisticas?desde=2026-12-01&hasta=2026-12-31"]:
+    ok(d, p)
+print("dirección -> /citas (esperado 403):", d.get("/citas").status_code, "| sin login (302):", app.test_client().get("/").status_code)
+print("\nFALLOS:", fallos or "ninguno")
+sys.exit(1 if fallos else 0)
