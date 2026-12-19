@@ -15,11 +15,5 @@
  <button>Filtrar</button>
 </form>
 {% endif %}
-{% for t in tablas %}
- {% if t.titulo %}<h3>{{ t.titulo }}</h3>{% endif %}
- <table><tr>{% for c in t.columnas %}<th>{{ c }}</th>{% endfor %}</tr>
- {% for fila in t.filas %}<tr>{% for v in fila %}<td>{{ v if v is not none else '' }}</td>{% endfor %}</tr>
- {% else %}<tr><td colspan="{{ t.columnas|length }}">Sin resultados.</td></tr>{% endfor %}
- </table>
-{% endfor %}
+{% for t in tablas %}{% include "_tabla.html" %}{% endfor %}
 {% endblock %}

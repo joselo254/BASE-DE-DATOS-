@@ -1,0 +1,11 @@
+{% extends "base.html" %}{% block content %}
+<h2>Deudas pendientes</h2>
+<table>
+<tr><th>Factura</th><th>Paciente</th><th>Registrada</th><th>Saldo</th><th>Abonar</th></tr>
+{% for d in deudas %}
+<tr><td>#{{ d.id_factura }}</td><td>{{ d.paciente }} ({{ d.cedula }})</td><td>{{ d.fecha_registro }}</td><td>{{ d.saldo_pendiente }}</td>
+<td><form class="inline" method="post" action="{{ url_for('abonar', id_factura=d.id_factura, id_deuda=d.id_deuda) }}">
+ {{ csrf_input() }}<input name="monto" type="number" step="0.01" min="0.01" max="{{ d.saldo_pendiente }}" value="{{ d.saldo_pendiente }}" style="width:8rem" required><button>Abonar</button></form></td></tr>
+{% else %}<tr><td colspan="5">No hay deudas abiertas.</td></tr>{% endfor %}
+</table>
+{% endblock %}

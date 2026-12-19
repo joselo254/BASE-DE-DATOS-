@@ -9,6 +9,7 @@
  <li><a href="{{ url_for('cita_nueva') }}">Agendar cita</a></li>
  <li><a href="{{ url_for('cita_sin_cita') }}">Atención sin cita previa</a></li>
  <li><a href="{{ url_for('citas') }}">Citas del día (llegada, servicios, facturación)</a></li>
+ <li><a href="{{ url_for('deudas') }}">Deudas pendientes (abonos)</a></li>
  <li><a href="{{ url_for('rep_citas_paciente') }}">Citas de un paciente</a></li>
 </ul>
 {% endif %}
@@ -16,6 +17,8 @@
 <h3>Administración</h3><ul>
  <li><a href="{{ url_for('admin_costos') }}">Modificar costos de consulta</a></li>
  <li><a href="{{ url_for('admin_convenios') }}">Descuentos y beneficios de convenios</a></li>
+ <li><a href="{{ url_for('admin_medicos') }}">Médicos, especialidades y horarios</a></li>
+ <li><a href="{{ url_for('catalogos_indice') }}">Catálogos (especialidades, aseguradoras, tipos de consulta, servicios, convenios)</a></li>
 </ul>
 {% endif %}
 {% if session.rol in ('DIRECCION','ADMINISTRADOR') %}

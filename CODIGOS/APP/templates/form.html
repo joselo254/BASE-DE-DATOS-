@@ -1,24 +1,30 @@
 {% extends "base.html" %}{% block content %}
 <h2>{{ titulo }}</h2>
 <form method="post" action="{{ accion }}">
+{{ csrf_input() }}
 {% for f in campos %}
  <label>{{ f.label }}
  {% if f.options is defined %}
-  <select name="{{ f.name }}" {% if f.required %}required{% endif %}>
-   {% if not f.required %}<option value="">—</option>{% endif %}
-   {% for v, l in f.options %}<option value="{{ v }}">{{ l }}</option>{% endfor %}
+  <select name="{{ f.name }}" {% if f.multiple %}multiple size="5"{% endif %} {% if f.required %}required{% endif %}>
+   {% if not f.required and not f.multiple %}<option value="">—</option>{% endif %}
+   {% for v, l in f.options %}
+    <option value="{{ v }}" {% if f.multiple %}{% if v in (f.value or []) %}selected{% endif %}{% elif f.value is not none and f.value|string == v|string %}selected{% endif %}>{{ l }}</option>
+   {% endfor %}
   </select>
  {% else %}
-  <input name="{{ f.name }}" type="{{ f.type }}" value="{{ f.value or '' }}"
+  <input name="{{ f.name }}" type="{{ f.type }}" value="{{ f.value if f.value is not none else '' }}"
          {% if f.step %}step="{{ f.step }}"{% endif %}{% if f.min is defined %} min="{{ f.min }}"{% endif %}{% if f.max is defined %} max="{{ f.max }}"{% endif %}
          {% if f.required %}required{% endif %}>
  {% endif %}
  </label>
 {% endfor %}
- <button>Enviar</button>
+ <button>Guardar</button>
 </form>
 {% if resultado %}
 <h3>Resultado</h3>
 <table>{% for k, v in resultado %}<tr><th>{{ k }}</th><td>{{ v }}</td></tr>{% endfor %}</table>
 {% endif %}
+{% for t in tablas or [] %}
+ {% include "_tabla.html" %}
+{% endfor %}
 {% endblock %}

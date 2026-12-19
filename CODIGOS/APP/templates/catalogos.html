@@ -1,0 +1,4 @@
+{% extends "base.html" %}{% block content %}
+<h2>Catálogos</h2>
+<ul>{% for k, t in catalogos %}<li><a href="{{ url_for('catalogo_lista', clave=k) }}">{{ t }}</a></li>{% endfor %}</ul>
+{% endblock %}
