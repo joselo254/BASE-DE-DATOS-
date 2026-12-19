@@ -1,0 +1,8 @@
+{% extends "base.html" %}{% block content %}
+<h2>Iniciar sesión</h2>
+<form method="post">
+ <label>Usuario <input name="username" required autofocus></label>
+ <label>Contraseña <input name="password" type="password" required></label>
+ <button>Entrar</button>
+</form>
+{% endblock %}

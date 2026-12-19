@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Salud Vital</title>
+<style>
+ body{font-family:system-ui,sans-serif;max-width:1000px;margin:0 auto;padding:1rem;color:#1b2a3a}
+ nav{display:flex;gap:1rem;flex-wrap:wrap;align-items:center;border-bottom:2px solid #0a7d6e;padding-bottom:.6rem;margin-bottom:1rem}
+ nav a{color:#0a7d6e;text-decoration:none;font-weight:600} nav .sp{flex:1}
+ table{border-collapse:collapse;width:100%;margin:.5rem 0 1.5rem} th,td{border:1px solid #cfd8dc;padding:.4rem .6rem;text-align:left} th{background:#e8f3f1}
+ label{display:block;margin:.6rem 0} input,select{display:block;padding:.4rem;min-width:260px}
+ button{background:#0a7d6e;color:#fff;border:0;padding:.5rem 1rem;border-radius:4px;cursor:pointer}
+ .flash{background:#fff4d6;border:1px solid #e6c35c;padding:.5rem .8rem;margin:.5rem 0;border-radius:4px}
+ form.inline{display:inline-flex;gap:.3rem;align-items:center} form.inline input,form.inline select{min-width:0}
+</style></head><body>
+<nav>
+ <strong>Salud Vital</strong>
+ {% if session.user %}
+  <a href="{{ url_for('index') }}">Inicio</a><span class="sp"></span>
+  <span>{{ session.user }} ({{ session.rol }})</span><a href="{{ url_for('logout') }}">Salir</a>
+ {% endif %}
+</nav>
+{% for m in get_flashed_messages() %}<div class="flash">{{ m }}</div>{% endfor %}
+{% block content %}{% endblock %}
+</body></html>

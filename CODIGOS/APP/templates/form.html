@@ -1,0 +1,24 @@
+{% extends "base.html" %}{% block content %}
+<h2>{{ titulo }}</h2>
+<form method="post" action="{{ accion }}">
+{% for f in campos %}
+ <label>{{ f.label }}
+ {% if f.options is defined %}
+  <select name="{{ f.name }}" {% if f.required %}required{% endif %}>
+   {% if not f.required %}<option value="">—</option>{% endif %}
+   {% for v, l in f.options %}<option value="{{ v }}">{{ l }}</option>{% endfor %}
+  </select>
+ {% else %}
+  <input name="{{ f.name }}" type="{{ f.type }}" value="{{ f.value or '' }}"
+         {% if f.step %}step="{{ f.step }}"{% endif %}{% if f.min is defined %} min="{{ f.min }}"{% endif %}{% if f.max is defined %} max="{{ f.max }}"{% endif %}
+         {% if f.required %}required{% endif %}>
+ {% endif %}
+ </label>
+{% endfor %}
+ <button>Enviar</button>
+</form>
+{% if resultado %}
+<h3>Resultado</h3>
+<table>{% for k, v in resultado %}<tr><th>{{ k }}</th><td>{{ v }}</td></tr>{% endfor %}</table>
+{% endif %}
+{% endblock %}

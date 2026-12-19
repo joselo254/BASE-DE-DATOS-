@@ -1,0 +1,25 @@
+{% extends "base.html" %}{% block content %}
+<h2>{{ titulo }}</h2>
+{% if enlace %}<p><a href="{{ enlace[1] }}">{{ enlace[0] }}</a></p>{% endif %}
+{% if filtros %}
+<form method="get">
+ {% for f in filtros %}
+  <label>{{ f.label }}
+  {% if f.options is defined %}
+   <select name="{{ f.name }}"><option value="">Todas</option>
+    {% for v, l in f.options %}<option value="{{ v }}" {% if f.value|string == v|string %}selected{% endif %}>{{ l }}</option>{% endfor %}
+   </select>
+  {% else %}<input name="{{ f.name }}" type="{{ f.type }}" value="{{ f.value or '' }}">{% endif %}
+  </label>
+ {% endfor %}
+ <button>Filtrar</button>
+</form>
+{% endif %}
+{% for t in tablas %}
+ {% if t.titulo %}<h3>{{ t.titulo }}</h3>{% endif %}
+ <table><tr>{% for c in t.columnas %}<th>{{ c }}</th>{% endfor %}</tr>
+ {% for fila in t.filas %}<tr>{% for v in fila %}<td>{{ v if v is not none else '' }}</td>{% endfor %}</tr>
+ {% else %}<tr><td colspan="{{ t.columnas|length }}">Sin resultados.</td></tr>{% endfor %}
+ </table>
+{% endfor %}
+{% endblock %}

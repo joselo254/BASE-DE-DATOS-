@@ -1,0 +1,29 @@
+{% extends "base.html" %}{% block content %}
+<h2>Bienvenido/a, {{ session.user }}</h2>
+{% if session.rol in ('RECEPCIONISTA','ADMINISTRADOR') %}
+<h3>Recepción</h3><ul>
+ <li><a href="{{ url_for('lista_medicos') }}">Médicos disponibles por especialidad</a></li>
+ <li><a href="{{ url_for('costos') }}">Costos de consulta y descuentos de convenios</a></li>
+ <li><a href="{{ url_for('calcular') }}">Calcular costo de una consulta</a></li>
+ <li><a href="{{ url_for('pacientes') }}">Pacientes</a></li>
+ <li><a href="{{ url_for('cita_nueva') }}">Agendar cita</a></li>
+ <li><a href="{{ url_for('cita_sin_cita') }}">Atención sin cita previa</a></li>
+ <li><a href="{{ url_for('citas') }}">Citas del día (llegada, servicios, facturación)</a></li>
+ <li><a href="{{ url_for('rep_citas_paciente') }}">Citas de un paciente</a></li>
+</ul>
+{% endif %}
+{% if session.rol == 'ADMINISTRADOR' %}
+<h3>Administración</h3><ul>
+ <li><a href="{{ url_for('admin_costos') }}">Modificar costos de consulta</a></li>
+ <li><a href="{{ url_for('admin_convenios') }}">Descuentos y beneficios de convenios</a></li>
+</ul>
+{% endif %}
+{% if session.rol in ('DIRECCION','ADMINISTRADOR') %}
+<h3>Reportes</h3><ul>
+ <li><a href="{{ url_for('rep_servicios') }}">Servicios y especialidades</a></li>
+ <li><a href="{{ url_for('rep_citas_paciente') }}">Citas de un paciente</a></li>
+ <li><a href="{{ url_for('rep_ingresos') }}">Ingresos mensuales por servicios adicionales</a></li>
+ <li><a href="{{ url_for('rep_estadisticas') }}">Estadísticas (ocupación, más solicitados, cancelación)</a></li>
+</ul>
+{% endif %}
+{% endblock %}
