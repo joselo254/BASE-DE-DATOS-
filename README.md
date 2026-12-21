@@ -2,6 +2,7 @@
 
 ```
 diagrama.png        Modelo Entidad-Relación (notación Chen)
+Entrega2_Salud_Vital.docx  Documento de segunda entrega, sincronizado con el esquema y el diagrama
 CODIGOS/DDL         01_esquema.sql, 02_usuarios.sql
 CODIGOS/DATOS_PRUEBA 01_datos.sql, 02_roles.sql
 CODIGOS/APP         Aplicación Flask + PostgreSQL (ver su README)

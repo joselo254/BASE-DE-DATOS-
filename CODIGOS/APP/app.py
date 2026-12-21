@@ -72,30 +72,32 @@ def especialidades():
 
 def bloquear_agenda(cur, id_medico, fecha):
     cur.execute(
-        "SELECT pg_advisory_xact_lock(%s::int, (%s::date - DATE '2000-01-01'))",
-        (id_medico, fecha),
+        "SELECT pg_advisory_xact_lock(%(id_medico)s::int, (%(fecha)s::date - DATE '2000-01-01'))",
+        {"id_medico": id_medico, "fecha": fecha},
     )
 
 
 def medico_disponible(id_medico, fecha, hora, excluir_cita=None, cur=None):
     """True si el médico tiene horario para la cita y no hay otro turno que se cruce."""
     sql = (
-        "SELECT 1 FROM horario WHERE id_medico = %s "
-        "AND dia_semana = EXTRACT(ISODOW FROM %s::date) "
-        "AND %s::date + %s::time >= %s::date + hora_inicio "
-        "AND %s::date + %s::time + INTERVAL '30 minutes' <= %s::date + hora_fin "
+        "SELECT 1 FROM horario WHERE id_medico = %(id_medico)s "
+        "AND dia_semana = EXTRACT(ISODOW FROM %(fecha)s::date) "
+        "AND %(fecha)s::date + %(hora)s::time >= %(fecha)s::date + hora_inicio "
+        "AND %(fecha)s::date + %(hora)s::time + INTERVAL '30 minutes' <= %(fecha)s::date + hora_fin "
         "AND NOT EXISTS (SELECT 1 FROM cita_medica ci "
         "                JOIN estado_cita ec ON ec.id_estado = ci.id_estado "
-        "                WHERE ci.id_medico = %s AND ci.fecha = %s::date "
-        "                  AND ci.fecha + ci.hora_programada < %s::date + %s::time + INTERVAL '30 minutes' "
-        "                  AND ci.fecha + ci.hora_programada + INTERVAL '30 minutes' > %s::date + %s::time "
+        "                WHERE ci.id_medico = %(id_medico)s AND ci.fecha = %(fecha)s::date "
+        "                  AND ci.fecha + ci.hora_programada < %(fecha)s::date + %(hora)s::time + INTERVAL '30 minutes' "
+        "                  AND ci.fecha + ci.hora_programada + INTERVAL '30 minutes' > %(fecha)s::date + %(hora)s::time "
         "                  AND ec.nombre NOT IN ('CANCELADA', 'NO_ASISTIO') "
-        "                  AND (%s::int IS NULL OR ci.id_cita <> %s::int))"
+        "                  AND (%(excluir_cita)s::int IS NULL OR ci.id_cita <> %(excluir_cita)s::int))"
     )
-    params = (
-        id_medico, fecha, fecha, hora, fecha, fecha, hora, fecha,
-        id_medico, fecha, fecha, hora, fecha, hora, excluir_cita, excluir_cita,
-    )
+    params = {
+        "id_medico": id_medico,
+        "fecha": fecha,
+        "hora": hora,
+        "excluir_cita": excluir_cita,
+    }
     if cur is not None:
         cur.execute(sql, params)
         return cur.fetchone()
@@ -392,15 +394,24 @@ def cita_nueva():
         f = request.form
         try:
             with db.cursor(commit=True) as cur:
-                bloquear_agenda(cur, f["id_medico"], f["fecha"])
-                if not medico_disponible(f["id_medico"], f["fecha"], f["hora"], cur=cur):
+                bloquear_agenda(cur, id_medico=f["id_medico"], fecha=f["fecha"])
+                if not medico_disponible(
+                    id_medico=f["id_medico"], fecha=f["fecha"], hora=f["hora"], cur=cur
+                ):
                     disponible = False
                 else:
                     disponible = True
                     cur.execute(
                         "INSERT INTO cita_medica (cedula, id_tipo, id_estado, id_medico, fecha, tipo_atencion, hora_programada) "
-                        "VALUES (%s, %s, (SELECT id_estado FROM estado_cita WHERE nombre = 'PROGRAMADA'), %s, %s, 'PROGRAMADA', %s)",
-                        (f["cedula"], f["id_tipo"], f["id_medico"], f["fecha"], f["hora"]),
+                        "VALUES (%(cedula)s, %(id_tipo)s, (SELECT id_estado FROM estado_cita WHERE nombre = 'PROGRAMADA'), "
+                        "%(id_medico)s, %(fecha)s, 'PROGRAMADA', %(hora)s)",
+                        {
+                            "cedula": f["cedula"],
+                            "id_tipo": f["id_tipo"],
+                            "id_medico": f["id_medico"],
+                            "fecha": f["fecha"],
+                            "hora": f["hora"],
+                        },
                     )
             if not disponible:
                 flash("El médico no está disponible en ese horario de 30 minutos.")
@@ -426,22 +437,35 @@ def cita_sin_cita():
         hoy = date.today()
         try:
             with db.cursor(commit=True) as cur:
-                bloquear_agenda(cur, f["id_medico"], hoy)
+                bloquear_agenda(cur, id_medico=f["id_medico"], fecha=hoy)
                 cur.execute("SELECT LOCALTIME(0)::text AS h")
                 ahora = cur.fetchone()["h"]
-                if not medico_disponible(f["id_medico"], hoy, ahora, cur=cur):
+                if not medico_disponible(
+                    id_medico=f["id_medico"], fecha=hoy, hora=ahora, cur=cur
+                ):
                     disponible = False
                 else:
                     disponible = True
                     # El turno es consecutivo para todo el centro durante el día.
-                    cur.execute("SELECT pg_advisory_xact_lock(0, (%s::date - DATE '2000-01-01'))", (hoy,))
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock(0, (%(fecha)s::date - DATE '2000-01-01'))",
+                        {"fecha": hoy},
+                    )
                     cur.execute("SELECT COALESCE(MAX(numero_turno), 0) + 1 AS t FROM cita_medica "
-                                "WHERE fecha = %s", (hoy,))
+                                "WHERE fecha = %(fecha)s", {"fecha": hoy})
                     turno = cur.fetchone()["t"]
                     cur.execute(
                         "INSERT INTO cita_medica (cedula, id_tipo, id_estado, id_medico, fecha, tipo_atencion, numero_turno, hora_llegada) "
-                        "VALUES (%s, %s, (SELECT id_estado FROM estado_cita WHERE nombre = 'EN_CURSO'), %s, %s, 'SIN_CITA', %s, LOCALTIME(0))",
-                        (f["cedula"], f["id_tipo"], f["id_medico"], hoy, turno))
+                        "VALUES (%(cedula)s, %(id_tipo)s, (SELECT id_estado FROM estado_cita WHERE nombre = 'EN_CURSO'), "
+                        "%(id_medico)s, %(fecha)s, 'SIN_CITA', %(turno)s, LOCALTIME(0))",
+                        {
+                            "cedula": f["cedula"],
+                            "id_tipo": f["id_tipo"],
+                            "id_medico": f["id_medico"],
+                            "fecha": hoy,
+                            "turno": turno,
+                        },
+                    )
             if not disponible:
                 flash("El médico no está disponible en este momento.")
             else:
@@ -653,17 +677,28 @@ def reprogramar(id_cita):
         f = request.form
         try:
             with db.cursor(commit=True) as cur:
-                bloquear_agenda(cur, f["id_medico"], f["fecha"])
-                if not medico_disponible(f["id_medico"], f["fecha"], f["hora"],
-                                         excluir_cita=id_cita, cur=cur):
+                bloquear_agenda(cur, id_medico=f["id_medico"], fecha=f["fecha"])
+                if not medico_disponible(
+                    id_medico=f["id_medico"],
+                    fecha=f["fecha"],
+                    hora=f["hora"],
+                    excluir_cita=id_cita,
+                    cur=cur,
+                ):
                     disponible = False
                 else:
                     disponible = True
                     cur.execute(
-                        "UPDATE cita_medica SET id_medico = %s, fecha = %s, hora_programada = %s, "
-                        "hora_cancelada = NULL WHERE id_cita = %s "
+                        "UPDATE cita_medica SET id_medico = %(id_medico)s, fecha = %(fecha)s, "
+                        "hora_programada = %(hora)s, hora_cancelada = NULL "
+                        "WHERE id_cita = %(id_cita)s "
                         "AND id_estado = (SELECT id_estado FROM estado_cita WHERE nombre = 'PROGRAMADA')",
-                        (f["id_medico"], f["fecha"], f["hora"], id_cita),
+                        {
+                            "id_medico": f["id_medico"],
+                            "fecha": f["fecha"],
+                            "hora": f["hora"],
+                            "id_cita": id_cita,
+                        },
                     )
                     actualizada = cur.rowcount > 0
             if not disponible:
