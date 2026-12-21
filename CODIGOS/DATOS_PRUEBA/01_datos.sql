@@ -50,10 +50,10 @@ INSERT INTO cita_medica (cedula,id_tipo,id_estado,id_medico,fecha,tipo_atencion,
 INSERT INTO cita_medica (cedula,id_tipo,id_estado,id_medico,fecha,tipo_atencion,numero_turno,hora_llegada) VALUES
  ('1111111111',4,3,1,'2026-12-11','SIN_CITA',1,'15:10');
 
-INSERT INTO cita_servicio (id_cita, id_servicio, fecha, hora, cantidad, costo_unitario) VALUES
- (1,1,'2026-12-07','09:00',1,25000),
- (2,2,'2026-12-08','10:00',1,60000),
- (2,4,'2026-12-08','10:30',1,35000);
+INSERT INTO cargo_servicio (id_cita, id_cargo, id_servicio, fecha, hora, cantidad, valor_unitario) VALUES
+ (1,1,1,'2026-12-07','09:00',1,25000),
+ (2,1,2,'2026-12-08','10:00',1,60000),
+ (2,2,4,'2026-12-08','10:30',1,35000);
 
 INSERT INTO factura (id_cita,fecha_factura,costo_consulta,descuento,estado_pago) VALUES
  (1,'2026-12-07',50000,0,'PAGADA'),
@@ -70,3 +70,9 @@ JOIN v_factura vf ON vf.id_factura = f.id_factura
 WHERE ci.id_cita = 4
   AND f.estado_pago = 'PENDIENTE';
 
+INSERT INTO convenio_beneficio (id_convenio, beneficio) VALUES
+ (1,'Consulta general sin costo adicional de urgencias'),
+ (2,'Descuento en odontología');
+
+UPDATE medico SET id_supervisor = 1 WHERE id_medico IN (2,3,4);
+UPDATE paciente SET fecha_nacimiento='1990-05-12', cedula_codeudor='1111111111' WHERE cedula='2222222222';

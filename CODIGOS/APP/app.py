@@ -528,15 +528,16 @@ def cargar_servicio(id_cita):
     try:
         with db.cursor(commit=True) as cur:
             cur.execute(
-                "INSERT INTO cita_servicio (id_cita, id_servicio, fecha, hora, cantidad, costo_unitario) "
-                "SELECT %s, se.id_servicio, CURRENT_DATE, LOCALTIME(0), %s, se.costo "
-                "FROM servicio_extra se "
+                "WITH siguiente AS (SELECT COALESCE(MAX(id_cargo), 0) + 1 AS id_cargo "
+                "FROM cargo_servicio WHERE id_cita = %s), se AS ("
+                "SELECT se.id_servicio, se.costo FROM servicio_extra se "
                 "WHERE EXISTS (SELECT 1 FROM cita_medica ci JOIN estado_cita e ON e.id_estado = ci.id_estado "
                 "              WHERE ci.id_cita = %s AND e.nombre = 'EN_CURSO') "
-                "AND se.id_servicio = %s "
-                "ON CONFLICT (id_cita, id_servicio, fecha, hora) "
-                "DO UPDATE SET cantidad = cita_servicio.cantidad + EXCLUDED.cantidad",
-                (id_cita, cantidad, id_cita, request.form["id_servicio"]),
+                "AND se.id_servicio = %s) "
+                "INSERT INTO cargo_servicio (id_cita, id_cargo, id_servicio, fecha, hora, cantidad, valor_unitario) "
+                "SELECT %s, siguiente.id_cargo, se.id_servicio, CURRENT_DATE, LOCALTIME(0), %s, se.costo "
+                "FROM siguiente CROSS JOIN se",
+                (id_cita, id_cita, request.form["id_servicio"], id_cita, cantidad),
             )
             agregado = cur.rowcount > 0
         flash("Servicio cargado a la cuenta." if agregado else "Solo se pueden cargar servicios a citas EN_CURSO.")
@@ -616,9 +617,9 @@ def factura_detalle(id_factura):
     if not factura:
         abort(404)
     servicios = db.fetch_all(
-        "SELECT se.nombre, se.tipo, cs.fecha, cs.hora, cs.cantidad, cs.costo_unitario, "
-        "cs.cantidad * cs.costo_unitario AS subtotal "
-        "FROM cita_servicio cs JOIN servicio_extra se ON se.id_servicio = cs.id_servicio "
+        "SELECT se.nombre, se.tipo, cs.fecha, cs.hora, cs.cantidad, cs.valor_unitario, "
+        "cs.cantidad * cs.valor_unitario AS subtotal "
+        "FROM cargo_servicio cs JOIN servicio_extra se ON se.id_servicio = cs.id_servicio "
         "WHERE cs.id_cita = %s ORDER BY cs.fecha, cs.hora, se.nombre",
         (factura["id_cita"],),
     )
@@ -1021,8 +1022,8 @@ def rep_ingresos():
         abort(400, description="La fecha inicial no puede ser posterior a la fecha final.")
     f = db.fetch_all(
         "SELECT to_char(cs.fecha, 'YYYY-MM') AS mes, se.tipo, se.nombre, "
-        "SUM(cs.costo_unitario * cs.cantidad) AS ingresos, SUM(cs.cantidad) AS unidades "
-        "FROM cita_servicio cs JOIN servicio_extra se ON se.id_servicio = cs.id_servicio "
+        "SUM(cs.valor_unitario * cs.cantidad) AS ingresos, SUM(cs.cantidad) AS unidades "
+        "FROM cargo_servicio cs JOIN servicio_extra se ON se.id_servicio = cs.id_servicio "
         "WHERE cs.fecha BETWEEN %s AND %s "
         "GROUP BY 1, se.tipo, se.nombre ORDER BY 1, se.tipo, se.nombre", (ini, fin))
     return render_template("tabla.html", titulo="Ingresos mensuales por servicios adicionales",
@@ -1061,7 +1062,7 @@ def rep_estadisticas():
         "           GROUP BY ci.id_medico) c ON c.id_medico = m.id_medico "
         "ORDER BY ocupacion DESC NULLS LAST", p)
     top = db.fetch_all(
-        "SELECT se.nombre, SUM(cs.cantidad) AS veces FROM cita_servicio cs "
+        "SELECT se.nombre, SUM(cs.cantidad) AS veces FROM cargo_servicio cs "
         "JOIN servicio_extra se ON se.id_servicio = cs.id_servicio "
         "WHERE cs.fecha BETWEEN %(ini)s AND %(fin)s GROUP BY se.nombre ORDER BY veces DESC, se.nombre LIMIT 10", p)
     cons = db.fetch_all(
