@@ -7,7 +7,6 @@ CREATE TABLE aseguradora (
 CREATE TABLE convenio (
     id_convenio     SERIAL        PRIMARY KEY,
     nombre_empresa  VARCHAR(100)  NOT NULL,
-    beneficios      VARCHAR(300),
     descuento       NUMERIC(5,2)  NOT NULL DEFAULT 0
                     CHECK (descuento BETWEEN 0 AND 100),
     fecha_inicio    DATE          NOT NULL,

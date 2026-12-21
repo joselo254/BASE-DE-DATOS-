@@ -11,5 +11,8 @@ CREATE TABLE usuario (
     username       VARCHAR(40)   NOT NULL UNIQUE,
     password_hash  VARCHAR(255)  NOT NULL,
     id_rol         INT           NOT NULL REFERENCES rol(id_rol),
+    id_medico      INT           REFERENCES medico(id_medico) ON DELETE SET NULL,
     activo         BOOLEAN       NOT NULL DEFAULT TRUE
 );
+
+-- Roles disponibles: RECEPCIONISTA, ADMINISTRADOR, DIRECCION y MEDICO.

@@ -19,6 +19,7 @@ python -m venv venv
 pip install -r requirements.txt
 Copy-Item .env.example .env
 # Edita .env con las credenciales de PostgreSQL y una SECRET_KEY propia
+python crear_usuario.py med1 MEDICO 1
 python crear_usuario.py recep RECEPCIONISTA
 python crear_usuario.py admin ADMINISTRADOR
 python crear_usuario.py direccion DIRECCION
@@ -31,6 +32,7 @@ python app.py
 | RECEPCIONISTA | médicos por especialidad, costos y descuentos, calcular costo, CRUD de pacientes, agendar / reprogramar / cancelar, marcar inasistencia, atención sin cita (turnos), llegada, cargar servicios, consultar detalle de facturas, deudas y abonos |
 | ADMINISTRADOR | todo lo anterior + costos y convenios + CRUD de médicos (especialidades y horarios) + catálogos (especialidades, aseguradoras, tipos de consulta, servicios, convenios) + reportes |
 | DIRECCION | reportes: servicios y especialidades, citas de un paciente, ingresos mensuales por tipo de servicio y periodo, estadísticas (ocupación, 10 servicios más solicitados, tasa de cancelación) |
+| MEDICO | consulta sus citas asignadas en la sección Mis citas |
 
 ## Prueba de humo
 Con una base de prueba recién creada (nunca la real) y cargada con los 4 scripts:

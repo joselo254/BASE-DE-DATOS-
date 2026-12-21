@@ -14,6 +14,12 @@ from werkzeug.security import generate_password_hash  # noqa: E402
 for u, r in [("recep", "RECEPCIONISTA"), ("admin", "ADMINISTRADOR"), ("dir", "DIRECCION")]:
     db.execute("INSERT INTO usuario (username, password_hash, id_rol) SELECT %s, %s, id_rol FROM rol WHERE nombre = %s "
                "ON CONFLICT (username) DO NOTHING", (u, generate_password_hash("clave123"), r))
+db.execute(
+    "INSERT INTO usuario (username, password_hash, id_rol, id_medico) "
+    "SELECT 'med1', %s, id_rol, 1 FROM rol WHERE nombre = 'MEDICO' "
+    "ON CONFLICT (username) DO NOTHING",
+    (generate_password_hash("clave123"),),
+)
 from app import app  # noqa: E402
 
 fallos = []
@@ -86,6 +92,7 @@ cid = una("SELECT MAX(id_cita) AS i FROM cita_medica")["i"]
 ok(r, f"/citas/{cid}/no-asistio", "post", txt="hora ya pasó")
 ok(r, f"/citas/{cid}/reprogramar", txt="Reprogramar")
 ok(r, f"/citas/{cid}/reprogramar", "post", {"id_medico": "1", "fecha": otro_lunes, "hora": "10:00"}, "reprogramada")
+db.execute("UPDATE cita_medica SET fecha = CURRENT_DATE WHERE id_cita = %s", (cid,))
 ok(r, f"/citas/{cid}/llegada", "post", txt="Llegada registrada")
 ok(r, f"/citas/{cid}/servicio", "post", {"id_servicio": "1", "cantidad": "2"}, "Servicio cargado")
 db.execute("UPDATE servicio_extra SET costo = 99000 WHERE id_servicio = 1")
@@ -143,7 +150,21 @@ print("403 recep en admin/reportes:", r.get("/admin/costos").status_code, r.get(
 # administrador
 a = sesion("admin")
 ok(a, "/admin/costos", "post", {"id_tipo": "1", "costo": "55000"}, "Costo actualizado")
+beneficios_antes = db.fetch_all(
+    "SELECT beneficio FROM convenio_beneficio WHERE id_convenio = 1 ORDER BY beneficio"
+)
+assert beneficios_antes, "El convenio de prueba debe tener al menos un beneficio"
 ok(a, "/admin/convenios", "post", {"id_convenio": "1", "descuento": "25", "beneficios": ""}, "Convenio actualizado")
+assert db.fetch_all(
+    "SELECT beneficio FROM convenio_beneficio WHERE id_convenio = 1 ORDER BY beneficio"
+) == beneficios_antes, "Un campo vacío no debe borrar beneficios desde /admin/convenios"
+ok(a, "/admin/catalogos/convenios/1/editar", "post", {
+    "nombre_empresa": "Ingenio Riopaila", "beneficios": "", "descuento": "25",
+    "fecha_inicio": "2026-01-01", "fecha_fin": "2026-12-31",
+}, "Registro guardado.")
+assert db.fetch_all(
+    "SELECT beneficio FROM convenio_beneficio WHERE id_convenio = 1 ORDER BY beneficio"
+) == beneficios_antes, "Un campo vacío no debe borrar beneficios desde el catálogo"
 ok(a, "/admin/medicos", txt="Médicos")
 ok(a, "/admin/medicos/nuevo", "post", {"primer_nombre": "Rosa", "primer_apellido": "Luna", "especialidades": ["1", "3"]}, "Médico guardado")
 mid = una("SELECT MAX(id_medico) AS i FROM medico")["i"]
@@ -172,5 +193,8 @@ for p in ["/reportes/servicios", "/reportes/citas-paciente?cedula=2222222222",
           "/reportes/estadisticas", "/reportes/estadisticas?desde=2026-12-01&hasta=2026-12-31"]:
     ok(d, p)
 print("dirección -> /citas (esperado 403):", d.get("/citas").status_code, "| sin login (302):", app.test_client().get("/").status_code)
+# médico
+m = sesion("med1")
+ok(m, "/mis-citas", txt="Mis citas")
 print("\nFALLOS:", fallos or "ninguno")
 sys.exit(1 if fallos else 0)

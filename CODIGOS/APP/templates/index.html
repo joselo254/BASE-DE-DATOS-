@@ -30,4 +30,9 @@
  <li><a href="{{ url_for('rep_estadisticas') }}">Estadísticas (ocupación, más solicitados, cancelación)</a></li>
 </ul>
 {% endif %}
+{% if session.rol == 'MEDICO' %}
+<h3>Médico</h3><ul>
+ <li><a href="{{ url_for('mis_citas') }}">Mis citas</a></li>
+</ul>
+{% endif %}
 {% endblock %}

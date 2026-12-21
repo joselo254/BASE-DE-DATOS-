@@ -12,9 +12,9 @@ INSERT INTO especialidad (nombre) VALUES
 INSERT INTO aseguradora (nombre) VALUES
  ('Sanitas'),('Nueva EPS'),('Sura'),('Coosalud');
 
-INSERT INTO convenio (nombre_empresa, beneficios, descuento, fecha_inicio, fecha_fin) VALUES
- ('Ingenio Riopaila', 'Consulta general sin costo adicional de urgencias', 20, '2026-01-01', '2026-12-31'),
- ('Universidad del Valle', 'Descuento en odontología', 15, '2026-01-01', '2027-06-30');
+INSERT INTO convenio (nombre_empresa, descuento, fecha_inicio, fecha_fin) VALUES
+ ('Ingenio Riopaila', 20, '2026-01-01', '2026-12-31'),
+ ('Universidad del Valle', 15, '2026-01-01', '2027-06-30');
 
 INSERT INTO servicio_extra (nombre, tipo, descripcion, costo) VALUES
  ('Hemograma completo', 'LABORATORIO', 'Examen de sangre', 25000),
