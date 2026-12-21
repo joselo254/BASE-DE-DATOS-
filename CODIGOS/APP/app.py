@@ -93,7 +93,7 @@ def medico_disponible(id_medico, fecha, hora, excluir_cita=None, cur=None):
         "                  AND (%s::int IS NULL OR ci.id_cita <> %s::int))"
     )
     params = (
-        id_medico, fecha, fecha, hora, fecha, hora, fecha, fecha,
+        id_medico, fecha, fecha, hora, fecha, fecha, hora, fecha,
         id_medico, fecha, fecha, hora, fecha, hora, excluir_cita, excluir_cita,
     )
     if cur is not None:
