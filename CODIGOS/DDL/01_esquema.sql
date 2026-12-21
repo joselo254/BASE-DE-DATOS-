@@ -48,6 +48,8 @@ CREATE TABLE paciente (
     segundo_apellido  VARCHAR(30),
     correo_electronico VARCHAR(100) UNIQUE
                       CHECK (correo_electronico LIKE '%_@_%._%'),
+    fecha_nacimiento   DATE,
+    cedula_codeudor    VARCHAR(15),
     ciudad            VARCHAR(50)  NOT NULL,
     barrio            VARCHAR(50),
     calle             VARCHAR(50),
@@ -55,7 +57,10 @@ CREATE TABLE paciente (
     tipo_paciente     VARCHAR(12)  NOT NULL
                       CHECK (tipo_paciente IN ('PARTICULAR','AFILIADO','CONVENIADO')),
    
-    CONSTRAINT uq_paciente_tipo UNIQUE (cedula, tipo_paciente)
+    CONSTRAINT uq_paciente_tipo UNIQUE (cedula, tipo_paciente),
+    CONSTRAINT fk_paciente_codeudor FOREIGN KEY (cedula_codeudor)
+        REFERENCES paciente(cedula) ON DELETE SET NULL,
+    CONSTRAINT ck_codeudor_distinto CHECK (cedula_codeudor IS NULL OR cedula_codeudor <> cedula)
 );
 
 CREATE TABLE paciente_telefono (            
@@ -96,7 +101,11 @@ CREATE TABLE medico (
     primer_nombre     VARCHAR(30)  NOT NULL,
     segundo_nombre    VARCHAR(30),
     primer_apellido   VARCHAR(30)  NOT NULL,
-    segundo_apellido  VARCHAR(30)
+    segundo_apellido  VARCHAR(30),
+    id_supervisor     INT,
+    CONSTRAINT fk_medico_supervisor FOREIGN KEY (id_supervisor)
+        REFERENCES medico(id_medico) ON DELETE SET NULL,
+    CONSTRAINT ck_supervisor_distinto CHECK (id_supervisor IS NULL OR id_supervisor <> id_medico)
 );
 
 CREATE TABLE medico_especialidad (          
@@ -148,14 +157,15 @@ CREATE INDEX ix_cita_paciente ON cita_medica (cedula);
 CREATE INDEX ix_cita_fecha    ON cita_medica (fecha);
 
 
-CREATE TABLE cita_servicio (
+CREATE TABLE cargo_servicio (
     id_cita         INT            NOT NULL REFERENCES cita_medica(id_cita) ON DELETE CASCADE,
+    id_cargo        INT            NOT NULL,
     id_servicio     INT            NOT NULL REFERENCES servicio_extra(id_servicio),
     fecha           DATE           NOT NULL,
     hora            TIME           NOT NULL,
     cantidad        INT            NOT NULL DEFAULT 1 CHECK (cantidad > 0),
-    costo_unitario  NUMERIC(12,2)  NOT NULL CHECK (costo_unitario >= 0),
-    PRIMARY KEY (id_cita, id_servicio, fecha, hora)
+    valor_unitario  NUMERIC(12,2)  NOT NULL CHECK (valor_unitario >= 0),
+    PRIMARY KEY (id_cita, id_cargo)
 );
 
 CREATE TABLE factura (
@@ -182,11 +192,42 @@ SELECT f.id_factura,
        f.id_cita,
        f.fecha_factura,
        f.costo_consulta,
-       COALESCE(SUM(cs.costo_unitario * cs.cantidad), 0) AS total_servicios,
+       COALESCE(SUM(cs.valor_unitario * cs.cantidad), 0) AS total_servicios,
        f.descuento,
-       f.costo_consulta + COALESCE(SUM(cs.costo_unitario * cs.cantidad), 0) - f.descuento AS total,
+       f.costo_consulta + COALESCE(SUM(cs.valor_unitario * cs.cantidad), 0) - f.descuento AS total,
        f.estado_pago
 FROM factura f
-LEFT JOIN cita_servicio cs ON cs.id_cita = f.id_cita
+LEFT JOIN cargo_servicio cs ON cs.id_cita = f.id_cita
 GROUP BY f.id_factura, f.id_cita, f.fecha_factura, f.costo_consulta,
          f.descuento, f.estado_pago;
+
+CREATE TABLE convenio_beneficio (
+    id_convenio  INT          NOT NULL REFERENCES convenio(id_convenio) ON DELETE CASCADE,
+    beneficio    VARCHAR(200) NOT NULL,
+    PRIMARY KEY (id_convenio, beneficio)
+);
+
+CREATE TABLE tarifa_tipo_consulta (
+    id_historial   SERIAL         PRIMARY KEY,
+    id_tipo        INT            NOT NULL REFERENCES tipo_consulta(id_tipo),
+    costo_anterior NUMERIC(12,2)  CHECK (costo_anterior >= 0),
+    costo_nuevo    NUMERIC(12,2)  NOT NULL CHECK (costo_nuevo >= 0),
+    fecha_cambio   TIMESTAMP      NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX ix_tarifa_tipo_fecha ON tarifa_tipo_consulta(id_tipo, fecha_cambio DESC);
+
+CREATE FUNCTION registrar_cambio_tarifa_consulta()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.costo IS DISTINCT FROM OLD.costo THEN
+        INSERT INTO tarifa_tipo_consulta(id_tipo, costo_anterior, costo_nuevo)
+        VALUES (OLD.id_tipo, OLD.costo, NEW.costo);
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_tarifa_tipo_consulta
+AFTER UPDATE OF costo ON tipo_consulta
+FOR EACH ROW EXECUTE FUNCTION registrar_cambio_tarifa_consulta();

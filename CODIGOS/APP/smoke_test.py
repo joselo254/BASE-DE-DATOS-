@@ -92,11 +92,11 @@ db.execute("UPDATE servicio_extra SET costo = 99000 WHERE id_servicio = 1")
 ok(r, f"/citas/{cid}/finalizar", "post", {}, "Factura #")
 f = una("SELECT d.id_factura, d.saldo_pendiente FROM deuda d JOIN factura f USING (id_factura) WHERE f.id_cita = %s", (cid,))
 snapshot = una(
-    "SELECT cs.costo_unitario, vf.total_servicios, vf.total FROM cita_servicio cs "
+    "SELECT cs.valor_unitario, vf.total_servicios, vf.total FROM cargo_servicio cs "
     "JOIN v_factura vf ON vf.id_cita = cs.id_cita WHERE cs.id_cita = %s LIMIT 1",
     (cid,),
 )
-assert snapshot == {"costo_unitario": 25000, "total_servicios": 50000, "total": 100000}, snapshot
+assert snapshot == {"valor_unitario": 25000, "total_servicios": 50000, "total": 100000}, snapshot
 factura_antigua = una(
     "SELECT vf.total FROM v_factura vf JOIN factura f USING (id_factura) WHERE f.id_cita = 1"
 )
