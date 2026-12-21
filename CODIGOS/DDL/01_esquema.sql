@@ -149,11 +149,12 @@ CREATE INDEX ix_cita_fecha    ON cita_medica (fecha);
 
 
 CREATE TABLE cita_servicio (
-    id_cita      INT   NOT NULL REFERENCES cita_medica(id_cita) ON DELETE CASCADE,
-    id_servicio  INT   NOT NULL REFERENCES servicio_extra(id_servicio),
-    fecha        DATE  NOT NULL,
-    hora         TIME  NOT NULL,
-    cantidad     INT   NOT NULL DEFAULT 1 CHECK (cantidad > 0),
+    id_cita         INT            NOT NULL REFERENCES cita_medica(id_cita) ON DELETE CASCADE,
+    id_servicio     INT            NOT NULL REFERENCES servicio_extra(id_servicio),
+    fecha           DATE           NOT NULL,
+    hora            TIME           NOT NULL,
+    cantidad        INT            NOT NULL DEFAULT 1 CHECK (cantidad > 0),
+    costo_unitario  NUMERIC(12,2)  NOT NULL CHECK (costo_unitario >= 0),
     PRIMARY KEY (id_cita, id_servicio, fecha, hora)
 );
 
@@ -181,11 +182,11 @@ SELECT f.id_factura,
        f.id_cita,
        f.fecha_factura,
        f.costo_consulta,
-       COALESCE(SUM(se.costo * cs.cantidad), 0) AS total_servicios,f.descuento,
-       f.costo_consulta + COALESCE(SUM(se.costo * cs.cantidad), 0)- f.descuento AS total,
+       COALESCE(SUM(cs.costo_unitario * cs.cantidad), 0) AS total_servicios,
+       f.descuento,
+       f.costo_consulta + COALESCE(SUM(cs.costo_unitario * cs.cantidad), 0) - f.descuento AS total,
        f.estado_pago
 FROM factura f
 LEFT JOIN cita_servicio cs ON cs.id_cita = f.id_cita
-LEFT JOIN servicio_extra se ON se.id_servicio = cs.id_servicio
 GROUP BY f.id_factura, f.id_cita, f.fecha_factura, f.costo_consulta,
          f.descuento, f.estado_pago;

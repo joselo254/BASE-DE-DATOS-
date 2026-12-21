@@ -10,6 +10,7 @@
  {% if c.estado == 'PROGRAMADA' %}
   <form class="inline" method="post" action="{{ url_for('llegada', id_cita=c.id_cita) }}">{{ csrf_input() }}<button>Llegó</button></form>
   <a href="{{ url_for('reprogramar', id_cita=c.id_cita) }}">Reprogramar</a>
+  <form class="inline" method="post" action="{{ url_for('no_asistio', id_cita=c.id_cita) }}">{{ csrf_input() }}<button>No asistió</button></form>
   <form class="inline" method="post" action="{{ url_for('cancelar', id_cita=c.id_cita) }}">{{ csrf_input() }}<button>Cancelar</button></form>
  {% elif c.estado == 'EN_CURSO' %}
   <form class="inline" method="post" action="{{ url_for('cargar_servicio', id_cita=c.id_cita) }}">{{ csrf_input() }}

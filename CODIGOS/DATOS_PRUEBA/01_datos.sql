@@ -50,7 +50,10 @@ INSERT INTO cita_medica (cedula,id_tipo,id_estado,id_medico,fecha,tipo_atencion,
 INSERT INTO cita_medica (cedula,id_tipo,id_estado,id_medico,fecha,tipo_atencion,numero_turno,hora_llegada) VALUES
  ('1111111111',4,3,1,'2026-12-11','SIN_CITA',1,'15:10');
 
-INSERT INTO cita_servicio VALUES (1,1,'2026-12-07','09:00',1),(2,2,'2026-12-08','10:00',1),(2,4,'2026-12-08','10:30',1);
+INSERT INTO cita_servicio (id_cita, id_servicio, fecha, hora, cantidad, costo_unitario) VALUES
+ (1,1,'2026-12-07','09:00',1,25000),
+ (2,2,'2026-12-08','10:00',1,60000),
+ (2,4,'2026-12-08','10:30',1,35000);
 
 INSERT INTO factura (id_cita,fecha_factura,costo_consulta,descuento,estado_pago) VALUES
  (1,'2026-12-07',50000,0,'PAGADA'),
@@ -58,4 +61,12 @@ INSERT INTO factura (id_cita,fecha_factura,costo_consulta,descuento,estado_pago)
  (4,'2026-12-11',150000,0,'PENDIENTE');
 
 INSERT INTO deuda (id_factura,id_deuda,fecha_registro,saldo_pendiente,estado) VALUES (2,1,'2026-12-08',215000,'ABIERTA');
+
+INSERT INTO deuda (id_factura, id_deuda, fecha_registro, saldo_pendiente, estado)
+SELECT f.id_factura, 1, f.fecha_factura, vf.total, 'ABIERTA'
+FROM factura f
+JOIN cita_medica ci ON ci.id_cita = f.id_cita
+JOIN v_factura vf ON vf.id_factura = f.id_factura
+WHERE ci.id_cita = 4
+  AND f.estado_pago = 'PENDIENTE';
 

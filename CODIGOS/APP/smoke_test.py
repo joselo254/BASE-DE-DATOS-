@@ -49,8 +49,14 @@ def una(sql, p=None):
 
 r = sesion("recep")
 for p in ["/", "/medicos", "/medicos?especialidad=2", "/costos", "/calcular", "/pacientes", "/pacientes/nuevo", "/citas",
-          "/citas/nueva", "/citas/sin-cita", "/deudas", "/reportes/citas-paciente?cedula=2222222222"]:
+          "/citas/nueva", "/citas/sin-cita", "/facturas", "/deudas",
+          "/reportes/citas-paciente?cedula=2222222222"]:
     ok(r, p)
+deuda_ejemplo = una(
+    "SELECT d.saldo_pendiente, vf.total FROM deuda d JOIN factura f USING (id_factura) "
+    "JOIN v_factura vf USING (id_factura) WHERE f.id_cita = 4"
+)
+assert deuda_ejemplo and deuda_ejemplo["saldo_pendiente"] == deuda_ejemplo["total"]
 ok(r, "/calcular", "post", {"cedula": "3333333333", "id_tipo": "1"}, "Total consulta")
 # CSRF: un POST sin token debe rechazarse
 assert r.post("/pacientes/1111111111/eliminar", data={}).status_code == 400, "CSRF no protege"
@@ -74,19 +80,45 @@ ok(r, f"/medicos?especialidad=1&fecha={lunes}&hora=09:00", txt="Agendar")
 ok(r, "/citas/nueva", "post", {**base, "fecha": lunes}, "Cita agendada")
 ok(r, f"/medicos?especialidad=1&fecha={lunes}&hora=09:00", txt="Sin resultados")
 ok(r, "/citas/nueva", "post", {**base, "fecha": lunes}, "no está disponible")
+ok(r, "/citas/nueva", "post", {**base, "fecha": lunes, "hora": "09:01"}, "no está disponible")
 ok(r, "/citas/nueva", "post", {**base, "fecha": martes}, "no está disponible")
 cid = una("SELECT MAX(id_cita) AS i FROM cita_medica")["i"]
+ok(r, f"/citas/{cid}/no-asistio", "post", txt="hora ya pasó")
 ok(r, f"/citas/{cid}/reprogramar", txt="Reprogramar")
 ok(r, f"/citas/{cid}/reprogramar", "post", {"id_medico": "1", "fecha": otro_lunes, "hora": "10:00"}, "reprogramada")
 ok(r, f"/citas/{cid}/llegada", "post", txt="Llegada registrada")
 ok(r, f"/citas/{cid}/servicio", "post", {"id_servicio": "1", "cantidad": "2"}, "Servicio cargado")
+db.execute("UPDATE servicio_extra SET costo = 99000 WHERE id_servicio = 1")
 ok(r, f"/citas/{cid}/finalizar", "post", {}, "Factura #")
 f = una("SELECT d.id_factura, d.saldo_pendiente FROM deuda d JOIN factura f USING (id_factura) WHERE f.id_cita = %s", (cid,))
+snapshot = una(
+    "SELECT cs.costo_unitario, vf.total_servicios, vf.total FROM cita_servicio cs "
+    "JOIN v_factura vf ON vf.id_cita = cs.id_cita WHERE cs.id_cita = %s LIMIT 1",
+    (cid,),
+)
+assert snapshot == {"costo_unitario": 25000, "total_servicios": 50000, "total": 100000}, snapshot
+factura_antigua = una(
+    "SELECT vf.total FROM v_factura vf JOIN factura f USING (id_factura) WHERE f.id_cita = 1"
+)
+assert factura_antigua["total"] == 75000, factura_antigua
+ok(r, f"/facturas/{f['id_factura']}", txt="Detalle de cargos")
+ok(r, "/facturas", txt="Facturas")
 ok(r, "/deudas", txt="Deudas pendientes")
 ok(r, f"/deudas/{f['id_factura']}/1/abonar", "post", {"monto": "999999999"}, "no superar")
 ok(r, f"/deudas/{f['id_factura']}/1/abonar", "post", {"monto": "40000"}, "Abono registrado")
 ok(r, f"/deudas/{f['id_factura']}/1/abonar", "post", {"monto": str(f["saldo_pendiente"] - 40000)}, "saldada")
 assert una("SELECT estado_pago FROM factura WHERE id_factura=%s", (f["id_factura"],))["estado_pago"] == "PAGADA"
+# Una cita pendiente de ayer se puede marcar como inasistencia.
+with db.cursor(commit=True) as cur:
+    cur.execute(
+        "INSERT INTO cita_medica (cedula, id_tipo, id_estado, id_medico, fecha, tipo_atencion, hora_programada) "
+        "VALUES ('1111111111', 1, (SELECT id_estado FROM estado_cita WHERE nombre='PROGRAMADA'), "
+        "1, CURRENT_DATE - 1, 'PROGRAMADA', '09:00') RETURNING id_cita"
+    )
+    no_asistio_id = cur.fetchone()["id_cita"]
+ok(r, f"/citas/{no_asistio_id}/no-asistio", "post", txt="NO_ASISTIO")
+assert una("SELECT e.nombre AS estado FROM cita_medica ci JOIN estado_cita e USING (id_estado) "
+           "WHERE ci.id_cita=%s", (no_asistio_id,))["estado"] == "NO_ASISTIO"
 # La cancelación libera el horario sin borrar la hora de la cita cancelada.
 slot_cancelar = {**base, "fecha": otro_lunes, "hora": "11:00"}
 ok(r, "/citas/nueva", "post", slot_cancelar, "Cita agendada")
@@ -99,7 +131,7 @@ assert una("SELECT hora_programada, hora_cancelada FROM cita_medica WHERE id_cit
 ok(r, "/citas/nueva", "post", slot_cancelar, "Cita agendada")
 # sin cita: turnos consecutivos para todos los médicos durante el día
 db.execute("INSERT INTO horario (id_medico, id_horario, dia_semana, hora_inicio, hora_fin) "
-           "SELECT m.id_medico, 99, EXTRACT(ISODOW FROM CURRENT_DATE), '00:00', '23:59' "
+           "SELECT m.id_medico, 99, EXTRACT(ISODOW FROM CURRENT_DATE), '00:00', '24:00' "
            "FROM (VALUES (1), (2)) AS m(id_medico) ON CONFLICT DO NOTHING")
 turno_inicial = una("SELECT COALESCE(MAX(numero_turno), 0) AS turno FROM cita_medica WHERE fecha = CURRENT_DATE")["turno"]
 ok(r, "/citas/sin-cita", "post", {"cedula": "1111111111", "id_tipo": "4", "id_medico": "1"}, "Turno n")
