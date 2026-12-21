@@ -982,9 +982,11 @@ def catalogo_form(clave, id=None):
                     else:
                         cur.execute("UPDATE convenio SET nombre_empresa=%(nombre_empresa)s, descuento=%(descuento)s, fecha_inicio=%(fecha_inicio)s, fecha_fin=%(fecha_fin)s WHERE id_convenio=%(id)s", {**datos, "id": id})
                         destino = id
-                    cur.execute("DELETE FROM convenio_beneficio WHERE id_convenio=%s", (destino,))
-                    for beneficio in {b.strip() for b in (datos.get("beneficios") or "").split(";") if b.strip()}:
-                        cur.execute("INSERT INTO convenio_beneficio (id_convenio, beneficio) VALUES (%s,%s)", (destino, beneficio))
+                    beneficios_texto = (datos.get("beneficios") or "").strip()
+                    if beneficios_texto:
+                        cur.execute("DELETE FROM convenio_beneficio WHERE id_convenio=%s", (destino,))
+                        for beneficio in {b.strip() for b in beneficios_texto.split(";") if b.strip()}:
+                            cur.execute("INSERT INTO convenio_beneficio (id_convenio, beneficio) VALUES (%s,%s)", (destino, beneficio))
             else:
                 db.execute(c["actualizar"] if id is not None else c["insertar"], {**datos, "id": id})
             flash("Registro guardado.")

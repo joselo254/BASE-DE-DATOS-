@@ -150,7 +150,21 @@ print("403 recep en admin/reportes:", r.get("/admin/costos").status_code, r.get(
 # administrador
 a = sesion("admin")
 ok(a, "/admin/costos", "post", {"id_tipo": "1", "costo": "55000"}, "Costo actualizado")
+beneficios_antes = db.fetch_all(
+    "SELECT beneficio FROM convenio_beneficio WHERE id_convenio = 1 ORDER BY beneficio"
+)
+assert beneficios_antes, "El convenio de prueba debe tener al menos un beneficio"
 ok(a, "/admin/convenios", "post", {"id_convenio": "1", "descuento": "25", "beneficios": ""}, "Convenio actualizado")
+assert db.fetch_all(
+    "SELECT beneficio FROM convenio_beneficio WHERE id_convenio = 1 ORDER BY beneficio"
+) == beneficios_antes, "Un campo vacío no debe borrar beneficios desde /admin/convenios"
+ok(a, "/admin/catalogos/convenios/1/editar", "post", {
+    "nombre_empresa": "Ingenio Riopaila", "beneficios": "", "descuento": "25",
+    "fecha_inicio": "2026-01-01", "fecha_fin": "2026-12-31",
+}, "Registro guardado.")
+assert db.fetch_all(
+    "SELECT beneficio FROM convenio_beneficio WHERE id_convenio = 1 ORDER BY beneficio"
+) == beneficios_antes, "Un campo vacío no debe borrar beneficios desde el catálogo"
 ok(a, "/admin/medicos", txt="Médicos")
 ok(a, "/admin/medicos/nuevo", "post", {"primer_nombre": "Rosa", "primer_apellido": "Luna", "especialidades": ["1", "3"]}, "Médico guardado")
 mid = una("SELECT MAX(id_medico) AS i FROM medico")["i"]
