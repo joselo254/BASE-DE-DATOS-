@@ -125,10 +125,14 @@ CREATE TABLE cita_medica (
     tipo_atencion    VARCHAR(12)  NOT NULL DEFAULT 'PROGRAMADA'
                      CHECK (tipo_atencion IN ('PROGRAMADA','SIN_CITA')),
     hora_programada  TIME,
+    hora_cancelada   TIME,
     hora_llegada     TIME,
     numero_turno     INT          CHECK (numero_turno > 0),
     
-    CONSTRAINT ck_cita_programada CHECK (tipo_atencion <> 'PROGRAMADA' OR hora_programada IS NOT NULL),
+    CONSTRAINT ck_cita_programada CHECK (
+        tipo_atencion <> 'PROGRAMADA' OR hora_programada IS NOT NULL OR hora_cancelada IS NOT NULL
+    ),
+    CONSTRAINT ck_cita_una_hora CHECK (hora_programada IS NULL OR hora_cancelada IS NULL),
     CONSTRAINT ck_cita_sin_cita   CHECK (tipo_atencion <> 'SIN_CITA'   OR numero_turno IS NOT NULL)
 );
 
@@ -136,6 +140,9 @@ CREATE TABLE cita_medica (
 CREATE UNIQUE INDEX uq_medico_fecha_hora
     ON cita_medica (id_medico, fecha, hora_programada)
     WHERE hora_programada IS NOT NULL;
+CREATE UNIQUE INDEX uq_turno_fecha
+    ON cita_medica (fecha, numero_turno)
+    WHERE numero_turno IS NOT NULL;
 
 CREATE INDEX ix_cita_paciente ON cita_medica (cedula);
 CREATE INDEX ix_cita_fecha    ON cita_medica (fecha);

@@ -2,7 +2,7 @@
 Sin ORM: SQL escrito a mano, siempre parametrizado (psycopg2)."""
 import os
 import secrets
-from datetime import date
+from datetime import date, time
 from decimal import Decimal
 
 from dotenv import load_dotenv
@@ -70,13 +70,17 @@ def especialidades():
     return catalogo("SELECT id_especialidad, nombre FROM especialidad ORDER BY nombre", "id_especialidad", "nombre")
 
 
-def medico_disponible(id_medico, fecha, hora):
-    """True si el médico tiene un horario laboral que cubre fecha y hora."""
+def medico_disponible(id_medico, fecha, hora, excluir_cita=None):
+    """True si el médico está en horario y no tiene otra cita en ese momento."""
     return db.fetch_one(
         "SELECT 1 FROM horario WHERE id_medico = %s "
         "AND dia_semana = EXTRACT(ISODOW FROM %s::date) "
-        "AND %s::time >= hora_inicio AND %s::time < hora_fin",
-        (id_medico, fecha, hora, hora),
+        "AND %s::time >= hora_inicio AND %s::time < hora_fin "
+        "AND NOT EXISTS (SELECT 1 FROM cita_medica ci "
+        "                WHERE ci.id_medico = %s AND ci.fecha = %s::date "
+        "                  AND ci.hora_programada = %s::time "
+        "                  AND (%s::int IS NULL OR ci.id_cita <> %s::int))",
+        (id_medico, fecha, hora, hora, id_medico, fecha, hora, excluir_cita, excluir_cita),
     )
 
 
@@ -128,8 +132,18 @@ def index():
 @app.route("/medicos")
 @roles_required(*RECEP)
 def lista_medicos():
-    esp = request.args.get("especialidad") or None
-    filas = db.fetch_all(
+    especialidad = request.args.get("especialidad")
+    try:
+        esp = int(especialidad) if especialidad else None
+    except ValueError:
+        abort(400, description="Especialidad inválida.")
+    if esp is not None and esp <= 0:
+        abort(400, description="Especialidad inválida.")
+    fecha = _fecha_param("fecha", None)
+    hora = _hora_param("hora")
+    if bool(fecha) != bool(hora):
+        flash("Para consultar disponibilidad por hora, indica también la fecha.")
+    registros = db.fetch_all(
         "SELECT m.id_medico, m.primer_nombre || ' ' || m.primer_apellido AS medico, "
         "       e.nombre AS especialidad, h.dia_semana, h.hora_inicio, h.hora_fin "
         "FROM medico m "
@@ -137,20 +151,39 @@ def lista_medicos():
         "JOIN especialidad e ON e.id_especialidad = me.id_especialidad "
         "JOIN horario h ON h.id_medico = m.id_medico "
         "WHERE (%(esp)s::int IS NULL OR e.id_especialidad = %(esp)s::int) "
+        "AND (%(fecha)s::date IS NULL OR h.dia_semana = EXTRACT(ISODOW FROM %(fecha)s::date)) "
+        "AND (%(hora)s::time IS NULL OR (%(hora)s::time >= h.hora_inicio AND %(hora)s::time < h.hora_fin)) "
+        "AND (%(fecha)s::date IS NULL OR %(hora)s::time IS NULL OR NOT EXISTS ("
+        "    SELECT 1 FROM cita_medica ci WHERE ci.id_medico = m.id_medico "
+        "    AND ci.fecha = %(fecha)s::date AND ci.hora_programada = %(hora)s::time)) "
         "ORDER BY e.nombre, m.primer_apellido, h.dia_semana",
-        {"esp": esp},
+        {"esp": esp, "fecha": fecha, "hora": hora},
     )
-    filas = [[f["medico"], f["especialidad"], DIAS[f["dia_semana"]], f["hora_inicio"], f["hora_fin"]] for f in filas]
-    filtros = [campo("especialidad", "Especialidad", options=especialidades(), required=False, value=esp)]
+    filas = [[f["medico"], f["especialidad"], DIAS[f["dia_semana"]], f["hora_inicio"], f["hora_fin"]]
+             for f in registros]
+    filtros = [
+        campo("especialidad", "Especialidad", options=especialidades(), required=False, value=esp),
+        campo("fecha", "Fecha", type="date", required=False, value=fecha),
+        campo("hora", "Hora", type="time", required=False, value=hora),
+    ]
+    acciones = []
+    for r in registros:
+        acciones.append([{"label": "Agendar", "url": url_for(
+            "cita_nueva", id_medico=r["id_medico"], fecha=fecha or "", hora=hora or ""
+        )}])
     return render_template("tabla.html", titulo="Médicos disponibles por especialidad", filtros=filtros,
-                           tablas=[{"columnas": ["Médico", "Especialidad", "Día", "Desde", "Hasta"], "filas": filas}])
+                           tablas=[{"columnas": ["Médico", "Especialidad", "Día", "Desde", "Hasta"],
+                                    "filas": filas, "acciones": acciones}])
 
 
 @app.route("/costos")
 @roles_required(*RECEP)
 def costos():
     t = db.fetch_all("SELECT nombre, costo FROM tipo_consulta ORDER BY id_tipo")
-    c = db.fetch_all("SELECT nombre_empresa, descuento, beneficios, fecha_inicio, fecha_fin FROM convenio ORDER BY nombre_empresa")
+    c = db.fetch_all(
+        "SELECT nombre_empresa, descuento, beneficios, fecha_inicio, fecha_fin FROM convenio "
+        "WHERE CURRENT_DATE BETWEEN fecha_inicio AND fecha_fin ORDER BY nombre_empresa"
+    )
     return render_template("tabla.html", titulo="Costos de consulta y descuentos de convenios", filtros=[], tablas=[
         {"titulo": "Costo por tipo de consulta", "columnas": ["Tipo", "Costo"], "filas": [[x["nombre"], x["costo"]] for x in t]},
         {"titulo": "Convenios", "columnas": ["Empresa", "Descuento %", "Beneficios", "Inicio", "Fin"],
@@ -195,6 +228,26 @@ def pacientes():
 def _vacio(v):
     v = (v or "").strip()
     return v or None
+
+
+def _fecha_param(nombre, defecto):
+    valor = request.args.get(nombre)
+    if not valor:
+        return defecto
+    try:
+        return date.fromisoformat(valor)
+    except ValueError:
+        abort(400, description=f"Fecha inválida en el parámetro {nombre}.")
+
+
+def _hora_param(nombre):
+    valor = request.args.get(nombre)
+    if not valor:
+        return None
+    try:
+        return time.fromisoformat(valor)
+    except ValueError:
+        abort(400, description=f"Hora inválida en el parámetro {nombre}.")
 
 
 @app.route("/pacientes/nuevo", methods=["GET", "POST"])
@@ -295,14 +348,15 @@ def paciente_eliminar(cedula):
 @app.route("/citas")
 @roles_required(*RECEP)
 def citas():
-    dia = request.args.get("fecha") or str(date.today())
+    dia = _fecha_param("fecha", date.today())
     f = db.fetch_all(
-        "SELECT ci.id_cita, ci.fecha, COALESCE(ci.hora_programada::text, 'Turno ' || ci.numero_turno) AS cuando, "
+        "SELECT ci.id_cita, ci.fecha, COALESCE(ci.hora_programada::text, ci.hora_cancelada::text, "
+        "       'Turno ' || ci.numero_turno) AS cuando, "
         "       p.primer_nombre || ' ' || p.primer_apellido AS paciente, p.cedula, "
         "       m.primer_nombre || ' ' || m.primer_apellido AS medico, tc.nombre AS tipo, e.nombre AS estado "
         "FROM cita_medica ci JOIN paciente p ON p.cedula = ci.cedula JOIN medico m ON m.id_medico = ci.id_medico "
         "JOIN tipo_consulta tc ON tc.id_tipo = ci.id_tipo JOIN estado_cita e ON e.id_estado = ci.id_estado "
-        "WHERE ci.fecha = %s ORDER BY ci.hora_programada NULLS LAST, ci.numero_turno",
+        "WHERE ci.fecha = %s ORDER BY COALESCE(ci.hora_programada, ci.hora_cancelada) NULLS LAST, ci.numero_turno",
         (dia,))
     servicios = catalogo("SELECT id_servicio, nombre FROM servicio_extra ORDER BY nombre", "id_servicio", "nombre")
     return render_template("citas.html", citas=f, fecha=dia, servicios=servicios)
@@ -314,7 +368,7 @@ def cita_nueva():
     if request.method == "POST":
         f = request.form
         if not medico_disponible(f["id_medico"], f["fecha"], f["hora"]):
-            flash("El médico no atiende en ese día y hora.")
+            flash("El médico no está disponible en ese día y hora.")
         else:
             try:
                 db.execute(
@@ -328,8 +382,9 @@ def cita_nueva():
             except errors.ForeignKeyViolation:
                 flash("La cédula no corresponde a un paciente registrado.")
     campos = [campo("cedula", "Cédula del paciente"), campo("id_tipo", "Tipo de consulta", options=tipos_consulta()),
-              campo("id_medico", "Médico", options=medicos()), campo("fecha", "Fecha", type="date"),
-              campo("hora", "Hora", type="time")]
+              campo("id_medico", "Médico", options=medicos(), value=request.args.get("id_medico")),
+              campo("fecha", "Fecha", type="date", value=request.args.get("fecha")),
+              campo("hora", "Hora", type="time", value=request.args.get("hora"))]
     return render_template("form.html", titulo="Agendar cita", campos=campos, accion=url_for("cita_nueva"))
 
 
@@ -341,14 +396,14 @@ def cita_sin_cita():
         hoy = date.today()
         ahora = db.fetch_one("SELECT LOCALTIME(0)::text AS h")["h"]
         if not medico_disponible(f["id_medico"], hoy, ahora):
-            flash("El médico no está en horario de atención en este momento.")
+            flash("El médico no está disponible en este momento.")
         else:
             try:
                 with db.cursor(commit=True) as cur:
-                    # bloqueo por (médico, día) hasta el commit: dos recepcionistas no obtienen el mismo turno
-                    cur.execute("SELECT pg_advisory_xact_lock(%s::int, (%s::date - DATE '2000-01-01'))", (f["id_medico"], hoy))
+                    # El turno es consecutivo para todo el centro durante el día.
+                    cur.execute("SELECT pg_advisory_xact_lock(0, (%s::date - DATE '2000-01-01'))", (hoy,))
                     cur.execute("SELECT COALESCE(MAX(numero_turno), 0) + 1 AS t FROM cita_medica "
-                                "WHERE id_medico = %s AND fecha = %s", (f["id_medico"], hoy))
+                                "WHERE fecha = %s", (hoy,))
                     turno = cur.fetchone()["t"]
                     cur.execute(
                         "INSERT INTO cita_medica (cedula, id_tipo, id_estado, id_medico, fecha, tipo_atencion, numero_turno, hora_llegada) "
@@ -378,7 +433,8 @@ def llegada(id_cita):
 @roles_required(*RECEP)
 def cancelar(id_cita):
     n = db.execute(
-        "UPDATE cita_medica SET id_estado = (SELECT id_estado FROM estado_cita WHERE nombre = 'CANCELADA') "
+        "UPDATE cita_medica SET id_estado = (SELECT id_estado FROM estado_cita WHERE nombre = 'CANCELADA'), "
+        "hora_cancelada = hora_programada, hora_programada = NULL "
         "WHERE id_cita = %s AND id_estado = (SELECT id_estado FROM estado_cita WHERE nombre = 'PROGRAMADA')", (id_cita,))
     flash("Cita cancelada." if n else "Solo se pueden cancelar citas PROGRAMADAS.")
     return redirect(request.referrer or url_for("citas"))
@@ -388,14 +444,27 @@ def cancelar(id_cita):
 @roles_required(*RECEP)
 def cargar_servicio(id_cita):
     try:
-        db.execute("INSERT INTO cita_servicio (id_cita, id_servicio, fecha, hora, cantidad) "
-                   "SELECT %s, %s, CURRENT_DATE, LOCALTIME(0), %s "
-                   "WHERE EXISTS (SELECT 1 FROM cita_medica ci JOIN estado_cita e ON e.id_estado = ci.id_estado "
-                   "              WHERE ci.id_cita = %s AND e.nombre = 'EN_CURSO')",
-                   (id_cita, request.form["id_servicio"], request.form.get("cantidad", 1), id_cita, ))
-        flash("Servicio cargado a la cuenta (solo aplica si la cita está EN_CURSO).")
+        cantidad = int(request.form.get("cantidad", 1))
+        if cantidad <= 0:
+            raise ValueError
+    except ValueError:
+        flash("La cantidad debe ser un entero mayor que cero.")
+        return redirect(request.referrer or url_for("citas"))
+    try:
+        with db.cursor(commit=True) as cur:
+            cur.execute(
+                "INSERT INTO cita_servicio (id_cita, id_servicio, fecha, hora, cantidad) "
+                "SELECT %s, %s, CURRENT_DATE, LOCALTIME(0), %s "
+                "WHERE EXISTS (SELECT 1 FROM cita_medica ci JOIN estado_cita e ON e.id_estado = ci.id_estado "
+                "              WHERE ci.id_cita = %s AND e.nombre = 'EN_CURSO') "
+                "ON CONFLICT (id_cita, id_servicio, fecha, hora) "
+                "DO UPDATE SET cantidad = cita_servicio.cantidad + EXCLUDED.cantidad",
+                (id_cita, request.form["id_servicio"], cantidad, id_cita),
+            )
+            agregado = cur.rowcount > 0
+        flash("Servicio cargado a la cuenta." if agregado else "Solo se pueden cargar servicios a citas EN_CURSO.")
     except (errors.UniqueViolation, errors.CheckViolation):
-        flash("No se pudo cargar el servicio (¿repetido en el mismo segundo o cantidad inválida?).")
+        flash("No se pudo cargar el servicio. Revisa la cantidad ingresada.")
     return redirect(request.referrer or url_for("citas"))
 
 
@@ -473,11 +542,12 @@ def reprogramar(id_cita):
         return redirect(url_for("citas"))
     if request.method == "POST":
         f = request.form
-        if not medico_disponible(f["id_medico"], f["fecha"], f["hora"]):
-            flash("El médico no atiende en ese día y hora.")
+        if not medico_disponible(f["id_medico"], f["fecha"], f["hora"], excluir_cita=id_cita):
+            flash("El médico no está disponible en ese día y hora.")
         else:
             try:
-                db.execute("UPDATE cita_medica SET id_medico = %s, fecha = %s, hora_programada = %s WHERE id_cita = %s",
+                db.execute("UPDATE cita_medica SET id_medico = %s, fecha = %s, hora_programada = %s, "
+                           "hora_cancelada = NULL WHERE id_cita = %s",
                            (f["id_medico"], f["fecha"], f["hora"], id_cita))
                 flash("Cita reprogramada.")
                 return redirect(url_for("citas", fecha=f["fecha"]))
@@ -773,7 +843,8 @@ def rep_citas_paciente():
     filas = []
     if ced:
         filas = db.fetch_all(
-            "SELECT ci.fecha, COALESCE(ci.hora_programada::text, 'Turno ' || ci.numero_turno) AS cuando, "
+            "SELECT ci.fecha, COALESCE(ci.hora_programada::text, ci.hora_cancelada::text, "
+            "       'Turno ' || ci.numero_turno) AS cuando, "
             "       m.primer_nombre || ' ' || m.primer_apellido AS medico, tc.nombre AS tipo, e.nombre AS estado "
             "FROM cita_medica ci JOIN medico m ON m.id_medico = ci.id_medico "
             "JOIN tipo_consulta tc ON tc.id_tipo = ci.id_tipo JOIN estado_cita e ON e.id_estado = ci.id_estado "
@@ -786,31 +857,47 @@ def rep_citas_paciente():
 @app.route("/reportes/ingresos-mensuales")
 @roles_required(*REPORTES)
 def rep_ingresos():
-    anio = request.args.get("anio") or date.today().year
+    hoy = date.today()
+    ini = _fecha_param("desde", hoy.replace(month=1, day=1))
+    fin = _fecha_param("hasta", hoy)
+    if ini > fin:
+        abort(400, description="La fecha inicial no puede ser posterior a la fecha final.")
     f = db.fetch_all(
-        "SELECT to_char(cs.fecha, 'YYYY-MM') AS mes, SUM(se.costo * cs.cantidad) AS ingresos, SUM(cs.cantidad) AS unidades "
+        "SELECT to_char(cs.fecha, 'YYYY-MM') AS mes, se.tipo, se.nombre, "
+        "SUM(se.costo * cs.cantidad) AS ingresos, SUM(cs.cantidad) AS unidades "
         "FROM cita_servicio cs JOIN servicio_extra se ON se.id_servicio = cs.id_servicio "
-        "WHERE EXTRACT(YEAR FROM cs.fecha) = %s GROUP BY 1 ORDER BY 1", (anio,))
+        "WHERE cs.fecha BETWEEN %s AND %s "
+        "GROUP BY 1, se.tipo, se.nombre ORDER BY 1, se.tipo, se.nombre", (ini, fin))
     return render_template("tabla.html", titulo="Ingresos mensuales por servicios adicionales",
-                           filtros=[campo("anio", "Año", type="number", value=anio)],
-                           tablas=[{"columnas": ["Mes", "Ingresos", "Unidades"],
-                                    "filas": [[x["mes"], x["ingresos"], x["unidades"]] for x in f]}])
+                           filtros=[campo("desde", "Desde", type="date", value=ini),
+                                    campo("hasta", "Hasta", type="date", value=fin)],
+                           tablas=[{"columnas": ["Mes", "Tipo", "Servicio", "Ingresos", "Unidades"],
+                                    "filas": [[x["mes"], x["tipo"], x["nombre"], x["ingresos"], x["unidades"]]
+                                              for x in f]}])
 
 
 @app.route("/reportes/estadisticas")
 @roles_required(*REPORTES)
 def rep_estadisticas():
     hoy = date.today()
-    ini = request.args.get("desde") or str(hoy.replace(day=1))
-    fin = request.args.get("hasta") or str(hoy)
+    ini = _fecha_param("desde", hoy.replace(day=1))
+    fin = _fecha_param("hasta", hoy)
+    if ini > fin:
+        abort(400, description="La fecha inicial no puede ser posterior a la fecha final.")
     p = {"ini": ini, "fin": fin, "slot": MINUTOS_POR_CITA}
     ocup = db.fetch_all(
         "SELECT m.primer_nombre || ' ' || m.primer_apellido AS medico, COALESCE(c.citas, 0) AS citas, "
         "  ROUND(100.0 * COALESCE(c.citas, 0) * %(slot)s / "
-        "        NULLIF(h.min_sem * GREATEST(((%(fin)s::date - %(ini)s::date) + 1) / 7.0, 1), 0), 1) AS ocupacion "
+        "        NULLIF(h.min_periodo, 0), 1) AS ocupacion "
         "FROM medico m "
-        "LEFT JOIN (SELECT id_medico, SUM(EXTRACT(EPOCH FROM (hora_fin - hora_inicio)) / 60) AS min_sem "
-        "           FROM horario GROUP BY id_medico) h ON h.id_medico = m.id_medico "
+        "LEFT JOIN (WITH dias AS ("
+        "               SELECT dias.fecha::date AS fecha FROM generate_series(%(ini)s::date, %(fin)s::date, "
+        "                    INTERVAL '1 day') AS dias(fecha)"
+        "           ) "
+        "           SELECT h.id_medico, "
+        "                  SUM(EXTRACT(EPOCH FROM (h.hora_fin - h.hora_inicio)) / 60) AS min_periodo "
+        "           FROM horario h JOIN dias d ON h.dia_semana = EXTRACT(ISODOW FROM d.fecha) "
+        "           GROUP BY h.id_medico) h ON h.id_medico = m.id_medico "
         "LEFT JOIN (SELECT ci.id_medico, COUNT(*) AS citas FROM cita_medica ci "
         "           JOIN estado_cita e ON e.id_estado = ci.id_estado "
         "           WHERE ci.fecha BETWEEN %(ini)s AND %(fin)s AND e.nombre NOT IN ('CANCELADA', 'NO_ASISTIO') "
@@ -819,7 +906,7 @@ def rep_estadisticas():
     top = db.fetch_all(
         "SELECT se.nombre, SUM(cs.cantidad) AS veces FROM cita_servicio cs "
         "JOIN servicio_extra se ON se.id_servicio = cs.id_servicio "
-        "WHERE cs.fecha BETWEEN %(ini)s AND %(fin)s GROUP BY se.nombre ORDER BY veces DESC, se.nombre", p)
+        "WHERE cs.fecha BETWEEN %(ini)s AND %(fin)s GROUP BY se.nombre ORDER BY veces DESC, se.nombre LIMIT 10", p)
     cons = db.fetch_all(
         "SELECT tc.nombre, COUNT(*) AS veces FROM cita_medica ci JOIN tipo_consulta tc ON tc.id_tipo = ci.id_tipo "
         "WHERE ci.fecha BETWEEN %(ini)s AND %(fin)s GROUP BY tc.nombre ORDER BY veces DESC, tc.nombre", p)
@@ -832,7 +919,7 @@ def rep_estadisticas():
     return render_template("tabla.html", titulo="Estadísticas del centro médico", filtros=filtros, tablas=[
         {"titulo": f"Ocupación de médicos (cita = {MINUTOS_POR_CITA} min)", "columnas": ["Médico", "Citas atendidas/programadas", "Ocupación %"],
          "filas": [[x["medico"], x["citas"], x["ocupacion"] if x["ocupacion"] is not None else "—"] for x in ocup]},
-        {"titulo": "Servicios adicionales más solicitados", "columnas": ["Servicio", "Unidades"],
+        {"titulo": "10 servicios adicionales más solicitados", "columnas": ["Servicio", "Unidades"],
          "filas": [[x["nombre"], x["veces"]] for x in top]},
         {"titulo": "Tipos de consulta más solicitados", "columnas": ["Consulta", "Citas"],
          "filas": [[x["nombre"], x["veces"]] for x in cons]},

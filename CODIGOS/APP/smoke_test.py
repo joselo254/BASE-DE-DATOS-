@@ -1,10 +1,10 @@
-"""Prueba de humo: recorre las rutas principales de cada perfil.
-USAR SOLO EN UNA BASE DE PRUEBA VACÍA (crea usuarios y datos de ejemplo):
-    createdb salud_vital_test  y cargar los 4 scripts SQL
-    DB_NAME=salud_vital_test SECRET_KEY=x python smoke_test.py
+"""Prueba de humo; usar solo en una base de prueba recién creada y cargada.
+En PowerShell:
+    $env:DB_NAME="salud_vital_test"; $env:SECRET_KEY="x"; python smoke_test.py
 """
 import os
 import sys
+from datetime import date, time, timedelta
 
 os.environ.setdefault("SECRET_KEY", "x")
 sys.path.insert(0, os.path.dirname(__file__))
@@ -65,13 +65,19 @@ ok(r, "/pacientes/4444444444/editar", "post", {**nuevo, "ciudad": "Buga", "telef
 assert una("SELECT ciudad FROM paciente WHERE cedula='4444444444'")["ciudad"] == "Buga"
 ok(r, "/pacientes/2222222222/eliminar", "post", txt="tiene citas")
 # citas
+proximo_lunes = date.today() + timedelta(days=(7 - date.today().weekday()) % 7 or 7)
+lunes = proximo_lunes.isoformat()
+martes = (proximo_lunes + timedelta(days=1)).isoformat()
+otro_lunes = (proximo_lunes + timedelta(days=7)).isoformat()
 base = {"cedula": "4444444444", "id_tipo": "1", "id_medico": "1", "hora": "09:00"}
-ok(r, "/citas/nueva", "post", {**base, "fecha": "2026-12-21"}, "Cita agendada")  # lunes
-ok(r, "/citas/nueva", "post", {**base, "fecha": "2026-12-21"}, "ya tiene una cita")
-ok(r, "/citas/nueva", "post", {**base, "fecha": "2026-12-22"}, "no atiende")
+ok(r, f"/medicos?especialidad=1&fecha={lunes}&hora=09:00", txt="Agendar")
+ok(r, "/citas/nueva", "post", {**base, "fecha": lunes}, "Cita agendada")
+ok(r, f"/medicos?especialidad=1&fecha={lunes}&hora=09:00", txt="Sin resultados")
+ok(r, "/citas/nueva", "post", {**base, "fecha": lunes}, "no está disponible")
+ok(r, "/citas/nueva", "post", {**base, "fecha": martes}, "no está disponible")
 cid = una("SELECT MAX(id_cita) AS i FROM cita_medica")["i"]
 ok(r, f"/citas/{cid}/reprogramar", txt="Reprogramar")
-ok(r, f"/citas/{cid}/reprogramar", "post", {"id_medico": "1", "fecha": "2026-12-28", "hora": "10:00"}, "reprogramada")
+ok(r, f"/citas/{cid}/reprogramar", "post", {"id_medico": "1", "fecha": otro_lunes, "hora": "10:00"}, "reprogramada")
 ok(r, f"/citas/{cid}/llegada", "post", txt="Llegada registrada")
 ok(r, f"/citas/{cid}/servicio", "post", {"id_servicio": "1", "cantidad": "2"}, "Servicio cargado")
 ok(r, f"/citas/{cid}/finalizar", "post", {}, "Factura #")
@@ -81,11 +87,26 @@ ok(r, f"/deudas/{f['id_factura']}/1/abonar", "post", {"monto": "999999999"}, "no
 ok(r, f"/deudas/{f['id_factura']}/1/abonar", "post", {"monto": "40000"}, "Abono registrado")
 ok(r, f"/deudas/{f['id_factura']}/1/abonar", "post", {"monto": str(f["saldo_pendiente"] - 40000)}, "saldada")
 assert una("SELECT estado_pago FROM factura WHERE id_factura=%s", (f["id_factura"],))["estado_pago"] == "PAGADA"
-# sin cita: turnos consecutivos (se agrega un horario de todo el día para hoy)
+# La cancelación libera el horario sin borrar la hora de la cita cancelada.
+slot_cancelar = {**base, "fecha": otro_lunes, "hora": "11:00"}
+ok(r, "/citas/nueva", "post", slot_cancelar, "Cita agendada")
+cancel_id = una("SELECT id_cita FROM cita_medica WHERE cedula=%s AND fecha=%s AND hora_programada='11:00'",
+                ("4444444444", otro_lunes))["id_cita"]
+ok(r, f"/citas/{cancel_id}/cancelar", "post", txt="Cita cancelada")
+assert una("SELECT hora_programada, hora_cancelada FROM cita_medica WHERE id_cita=%s", (cancel_id,)) == {
+    "hora_programada": None, "hora_cancelada": time(11, 0)
+}
+ok(r, "/citas/nueva", "post", slot_cancelar, "Cita agendada")
+# sin cita: turnos consecutivos para todos los médicos durante el día
 db.execute("INSERT INTO horario (id_medico, id_horario, dia_semana, hora_inicio, hora_fin) "
-           "SELECT 1, 99, EXTRACT(ISODOW FROM CURRENT_DATE), '00:00', '23:59' ON CONFLICT DO NOTHING")
+           "SELECT m.id_medico, 99, EXTRACT(ISODOW FROM CURRENT_DATE), '00:00', '23:59' "
+           "FROM (VALUES (1), (2)) AS m(id_medico) ON CONFLICT DO NOTHING")
+turno_inicial = una("SELECT COALESCE(MAX(numero_turno), 0) AS turno FROM cita_medica WHERE fecha = CURRENT_DATE")["turno"]
 ok(r, "/citas/sin-cita", "post", {"cedula": "1111111111", "id_tipo": "4", "id_medico": "1"}, "Turno n")
-ok(r, "/citas/sin-cita", "post", {"cedula": "1111111111", "id_tipo": "4", "id_medico": "1"}, "Turno n")
+ok(r, "/citas/sin-cita", "post", {"cedula": "1111111111", "id_tipo": "4", "id_medico": "2"}, "Turno n")
+turnos = [x["numero_turno"] for x in db.fetch_all(
+    "SELECT numero_turno FROM cita_medica WHERE fecha = CURRENT_DATE AND numero_turno IS NOT NULL ORDER BY numero_turno")]
+assert turnos[-2:] == [turno_inicial + 1, turno_inicial + 2], turnos
 print("403 recep en admin/reportes:", r.get("/admin/costos").status_code, r.get("/reportes/estadisticas").status_code)
 # administrador
 a = sesion("admin")
@@ -114,7 +135,8 @@ ok(a, "/admin/catalogos/tipos-consulta/1/eliminar", "post", txt="en uso")
 ok(a, "/admin/catalogos/inexistente", status=404)
 # dirección
 d = sesion("dir")
-for p in ["/reportes/servicios", "/reportes/citas-paciente?cedula=2222222222", "/reportes/ingresos-mensuales?anio=2026",
+for p in ["/reportes/servicios", "/reportes/citas-paciente?cedula=2222222222",
+          "/reportes/ingresos-mensuales?desde=2026-01-01&hasta=2026-12-31",
           "/reportes/estadisticas", "/reportes/estadisticas?desde=2026-12-01&hasta=2026-12-31"]:
     ok(d, p)
 print("dirección -> /citas (esperado 403):", d.get("/citas").status_code, "| sin login (302):", app.test_client().get("/").status_code)

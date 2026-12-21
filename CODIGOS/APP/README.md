@@ -2,20 +2,24 @@
 
 Flask + PostgreSQL con `psycopg2` (sin ORM). Todo el SQL está escrito a mano en `app.py` y siempre parametrizado (`cur.execute(sql, params)`).
 
-## Puesta en marcha
-```bash
-# 1. Base de datos (PostgreSQL 15+)
-createdb salud_vital
-psql -d salud_vital -f ../DDL/01_esquema.sql
-psql -d salud_vital -f ../DDL/02_usuarios.sql
-psql -d salud_vital -f ../DATOS_PRUEBA/01_datos.sql
-psql -d salud_vital -f ../DATOS_PRUEBA/02_roles.sql
+## Puesta en marcha (PowerShell)
+Ejecuta los comandos desde `CODIGOS\APP`. PostgreSQL debe estar iniciado.
 
-# 2. App
-python -m venv venv && source venv/bin/activate      # en Windows: venv\Scripts\activate
+```powershell
+# Crear y preparar la base de datos
+createdb salud_vital
+psql -d salud_vital -f ..\DDL\01_esquema.sql
+psql -d salud_vital -f ..\DDL\02_usuarios.sql
+psql -d salud_vital -f ..\DATOS_PRUEBA\01_datos.sql
+psql -d salud_vital -f ..\DATOS_PRUEBA\02_roles.sql
+
+# Preparar y ejecutar la aplicación
+python -m venv venv
+.\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-cp .env.example .env                                  # y editar credenciales
-python crear_usuario.py recep RECEPCIONISTA           # pide la contraseña por consola
+Copy-Item .env.example .env
+# Edita .env con las credenciales de PostgreSQL y una SECRET_KEY propia
+python crear_usuario.py recep RECEPCIONISTA
 python crear_usuario.py admin ADMINISTRADOR
 python crear_usuario.py direccion DIRECCION
 python app.py
@@ -26,16 +30,20 @@ python app.py
 |---|---|
 | RECEPCIONISTA | médicos por especialidad, costos y descuentos, calcular costo, CRUD de pacientes, agendar / reprogramar / cancelar, atención sin cita (turnos), llegada, cargar servicios, finalizar y facturar, deudas y abonos |
 | ADMINISTRADOR | todo lo anterior + costos y convenios + CRUD de médicos (especialidades y horarios) + catálogos (especialidades, aseguradoras, tipos de consulta, servicios, convenios) + reportes |
-| DIRECCION | reportes: servicios y especialidades, citas de un paciente, ingresos mensuales por servicios adicionales, estadísticas (ocupación, más solicitados, tasa de cancelación) |
+| DIRECCION | reportes: servicios y especialidades, citas de un paciente, ingresos mensuales por tipo de servicio y periodo, estadísticas (ocupación, 10 servicios más solicitados, tasa de cancelación) |
 
 ## Prueba de humo
-Con una base **de prueba** (no la real) cargada con los 4 scripts:
-```bash
-DB_NAME=salud_vital_test DB_PASSWORD=... SECRET_KEY=x python smoke_test.py
+Con una base de prueba recién creada (nunca la real) y cargada con los 4 scripts:
+```powershell
+$env:DB_NAME="salud_vital_test"
+$env:SECRET_KEY="x"
+python smoke_test.py
 ```
 
 ## Supuestos y pendientes (para revisar en equipo)
-- **Ocupación de médicos** = citas no canceladas × 30 min / minutos de horario semanal × semanas del periodo (`MINUTOS_POR_CITA` en `app.py`).
+- **Ocupación de médicos** = citas no canceladas ni ausentes × 30 min / minutos de horario registrado en el periodo (`MINUTOS_POR_CITA` en `app.py`).
+- Los turnos de atención sin cita se asignan consecutivamente por día para todo el centro, sin reiniciarse por médico.
 - El descuento del convenio se aplica solo al costo de la consulta (como en la vista `v_factura`) y solo si el convenio está vigente en la fecha de la cita.
 - Seguridad: CSRF propio por sesión, contraseñas con hash y consultas parametrizadas. No hay bloqueo por intentos fallidos de login ni HTTPS (usar un proxy en producción).
-- Falta (decisión del equipo): administrar usuarios desde la interfaz (hoy se crean con `crear_usuario.py`), gestionar estados de cita, y paginación en listados grandes.
+- Los ingresos mensuales se pueden filtrar por fechas y se agrupan por mes, categoría y servicio. Las citas canceladas conservan su hora en el historial y liberan el espacio para otra reserva.
+- Los usuarios se crean con `crear_usuario.py`; no se administran desde la interfaz. Los listados no tienen paginación.
