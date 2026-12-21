@@ -70,18 +70,36 @@ def especialidades():
     return catalogo("SELECT id_especialidad, nombre FROM especialidad ORDER BY nombre", "id_especialidad", "nombre")
 
 
-def medico_disponible(id_medico, fecha, hora, excluir_cita=None):
-    """True si el médico está en horario y no tiene otra cita en ese momento."""
-    return db.fetch_one(
+def bloquear_agenda(cur, id_medico, fecha):
+    cur.execute(
+        "SELECT pg_advisory_xact_lock(%s::int, (%s::date - DATE '2000-01-01'))",
+        (id_medico, fecha),
+    )
+
+
+def medico_disponible(id_medico, fecha, hora, excluir_cita=None, cur=None):
+    """True si el médico tiene horario para la cita y no hay otro turno que se cruce."""
+    sql = (
         "SELECT 1 FROM horario WHERE id_medico = %s "
         "AND dia_semana = EXTRACT(ISODOW FROM %s::date) "
-        "AND %s::time >= hora_inicio AND %s::time < hora_fin "
+        "AND %s::date + %s::time >= %s::date + hora_inicio "
+        "AND %s::date + %s::time + INTERVAL '30 minutes' <= %s::date + hora_fin "
         "AND NOT EXISTS (SELECT 1 FROM cita_medica ci "
+        "                JOIN estado_cita ec ON ec.id_estado = ci.id_estado "
         "                WHERE ci.id_medico = %s AND ci.fecha = %s::date "
-        "                  AND ci.hora_programada = %s::time "
-        "                  AND (%s::int IS NULL OR ci.id_cita <> %s::int))",
-        (id_medico, fecha, hora, hora, id_medico, fecha, hora, excluir_cita, excluir_cita),
+        "                  AND ci.fecha + ci.hora_programada < %s::date + %s::time + INTERVAL '30 minutes' "
+        "                  AND ci.fecha + ci.hora_programada + INTERVAL '30 minutes' > %s::date + %s::time "
+        "                  AND ec.nombre NOT IN ('CANCELADA', 'NO_ASISTIO') "
+        "                  AND (%s::int IS NULL OR ci.id_cita <> %s::int))"
     )
+    params = (
+        id_medico, fecha, fecha, hora, fecha, hora, fecha, fecha,
+        id_medico, fecha, fecha, hora, fecha, hora, excluir_cita, excluir_cita,
+    )
+    if cur is not None:
+        cur.execute(sql, params)
+        return cur.fetchone()
+    return db.fetch_one(sql, params)
 
 
 SQL_COSTO_PACIENTE = """
@@ -152,10 +170,15 @@ def lista_medicos():
         "JOIN horario h ON h.id_medico = m.id_medico "
         "WHERE (%(esp)s::int IS NULL OR e.id_especialidad = %(esp)s::int) "
         "AND (%(fecha)s::date IS NULL OR h.dia_semana = EXTRACT(ISODOW FROM %(fecha)s::date)) "
-        "AND (%(hora)s::time IS NULL OR (%(hora)s::time >= h.hora_inicio AND %(hora)s::time < h.hora_fin)) "
+        "AND (%(fecha)s::date IS NULL OR %(hora)s::time IS NULL OR "
+        "     (%(fecha)s::date + %(hora)s::time >= %(fecha)s::date + h.hora_inicio "
+        "      AND %(fecha)s::date + %(hora)s::time + INTERVAL '30 minutes' <= %(fecha)s::date + h.hora_fin)) "
         "AND (%(fecha)s::date IS NULL OR %(hora)s::time IS NULL OR NOT EXISTS ("
-        "    SELECT 1 FROM cita_medica ci WHERE ci.id_medico = m.id_medico "
-        "    AND ci.fecha = %(fecha)s::date AND ci.hora_programada = %(hora)s::time)) "
+        "    SELECT 1 FROM cita_medica ci JOIN estado_cita ec ON ec.id_estado = ci.id_estado "
+        "    WHERE ci.id_medico = m.id_medico AND ci.fecha = %(fecha)s::date "
+        "    AND ci.fecha + ci.hora_programada < %(fecha)s::date + %(hora)s::time + INTERVAL '30 minutes' "
+        "    AND ci.fecha + ci.hora_programada + INTERVAL '30 minutes' > %(fecha)s::date + %(hora)s::time "
+        "    AND ec.nombre NOT IN ('CANCELADA', 'NO_ASISTIO'))) "
         "ORDER BY e.nombre, m.primer_apellido, h.dia_semana",
         {"esp": esp, "fecha": fecha, "hora": hora},
     )
@@ -367,20 +390,27 @@ def citas():
 def cita_nueva():
     if request.method == "POST":
         f = request.form
-        if not medico_disponible(f["id_medico"], f["fecha"], f["hora"]):
-            flash("El médico no está disponible en ese día y hora.")
-        else:
-            try:
-                db.execute(
-                    "INSERT INTO cita_medica (cedula, id_tipo, id_estado, id_medico, fecha, tipo_atencion, hora_programada) "
-                    "VALUES (%s, %s, (SELECT id_estado FROM estado_cita WHERE nombre = 'PROGRAMADA'), %s, %s, 'PROGRAMADA', %s)",
-                    (f["cedula"], f["id_tipo"], f["id_medico"], f["fecha"], f["hora"]))
+        try:
+            with db.cursor(commit=True) as cur:
+                bloquear_agenda(cur, f["id_medico"], f["fecha"])
+                if not medico_disponible(f["id_medico"], f["fecha"], f["hora"], cur=cur):
+                    disponible = False
+                else:
+                    disponible = True
+                    cur.execute(
+                        "INSERT INTO cita_medica (cedula, id_tipo, id_estado, id_medico, fecha, tipo_atencion, hora_programada) "
+                        "VALUES (%s, %s, (SELECT id_estado FROM estado_cita WHERE nombre = 'PROGRAMADA'), %s, %s, 'PROGRAMADA', %s)",
+                        (f["cedula"], f["id_tipo"], f["id_medico"], f["fecha"], f["hora"]),
+                    )
+            if not disponible:
+                flash("El médico no está disponible en ese horario de 30 minutos.")
+            else:
                 flash("Cita agendada.")
                 return redirect(url_for("citas", fecha=f["fecha"]))
-            except errors.UniqueViolation:
-                flash("Ese médico ya tiene una cita a esa hora.")
-            except errors.ForeignKeyViolation:
-                flash("La cédula no corresponde a un paciente registrado.")
+        except errors.UniqueViolation:
+            flash("El médico ya tiene una cita que se cruza con ese horario.")
+        except errors.ForeignKeyViolation:
+            flash("La cédula, tipo de consulta o médico no corresponde a un registro.")
     campos = [campo("cedula", "Cédula del paciente"), campo("id_tipo", "Tipo de consulta", options=tipos_consulta()),
               campo("id_medico", "Médico", options=medicos(), value=request.args.get("id_medico")),
               campo("fecha", "Fecha", type="date", value=request.args.get("fecha")),
@@ -394,12 +424,15 @@ def cita_sin_cita():
     if request.method == "POST":
         f = request.form
         hoy = date.today()
-        ahora = db.fetch_one("SELECT LOCALTIME(0)::text AS h")["h"]
-        if not medico_disponible(f["id_medico"], hoy, ahora):
-            flash("El médico no está disponible en este momento.")
-        else:
-            try:
-                with db.cursor(commit=True) as cur:
+        try:
+            with db.cursor(commit=True) as cur:
+                bloquear_agenda(cur, f["id_medico"], hoy)
+                cur.execute("SELECT LOCALTIME(0)::text AS h")
+                ahora = cur.fetchone()["h"]
+                if not medico_disponible(f["id_medico"], hoy, ahora, cur=cur):
+                    disponible = False
+                else:
+                    disponible = True
                     # El turno es consecutivo para todo el centro durante el día.
                     cur.execute("SELECT pg_advisory_xact_lock(0, (%s::date - DATE '2000-01-01'))", (hoy,))
                     cur.execute("SELECT COALESCE(MAX(numero_turno), 0) + 1 AS t FROM cita_medica "
@@ -409,10 +442,13 @@ def cita_sin_cita():
                         "INSERT INTO cita_medica (cedula, id_tipo, id_estado, id_medico, fecha, tipo_atencion, numero_turno, hora_llegada) "
                         "VALUES (%s, %s, (SELECT id_estado FROM estado_cita WHERE nombre = 'EN_CURSO'), %s, %s, 'SIN_CITA', %s, LOCALTIME(0))",
                         (f["cedula"], f["id_tipo"], f["id_medico"], hoy, turno))
+            if not disponible:
+                flash("El médico no está disponible en este momento.")
+            else:
                 flash(f"Atención sin cita registrada. Turno n.º {turno}.")
                 return redirect(url_for("citas"))
-            except errors.ForeignKeyViolation:
-                flash("La cédula no corresponde a un paciente registrado.")
+        except errors.ForeignKeyViolation:
+            flash("La cédula, tipo de consulta o médico no corresponde a un registro.")
     campos = [campo("cedula", "Cédula del paciente"), campo("id_tipo", "Tipo de consulta", options=tipos_consulta()),
               campo("id_medico", "Médico", options=medicos())]
     return render_template("form.html", titulo="Atención sin cita previa", campos=campos, accion=url_for("cita_sin_cita"))
@@ -426,6 +462,21 @@ def llegada(id_cita):
         "hora_llegada = LOCALTIME(0) "
         "WHERE id_cita = %s AND id_estado = (SELECT id_estado FROM estado_cita WHERE nombre = 'PROGRAMADA')", (id_cita,))
     flash("Llegada registrada: cita en curso." if n else "La cita no está en estado PROGRAMADA.")
+    return redirect(request.referrer or url_for("citas"))
+
+
+@app.post("/citas/<int:id_cita>/no-asistio")
+@roles_required(*RECEP)
+def no_asistio(id_cita):
+    n = db.execute(
+        "UPDATE cita_medica SET id_estado = (SELECT id_estado FROM estado_cita WHERE nombre = 'NO_ASISTIO') "
+        "WHERE id_cita = %s "
+        "AND id_estado = (SELECT id_estado FROM estado_cita WHERE nombre = 'PROGRAMADA') "
+        "AND fecha + hora_programada + INTERVAL '30 minutes' <= LOCALTIMESTAMP",
+        (id_cita,),
+    )
+    flash("Cita marcada como NO_ASISTIO." if n else
+          "Solo se puede marcar como NO_ASISTIO una cita PROGRAMADA cuya hora ya pasó.")
     return redirect(request.referrer or url_for("citas"))
 
 
@@ -453,13 +504,15 @@ def cargar_servicio(id_cita):
     try:
         with db.cursor(commit=True) as cur:
             cur.execute(
-                "INSERT INTO cita_servicio (id_cita, id_servicio, fecha, hora, cantidad) "
-                "SELECT %s, %s, CURRENT_DATE, LOCALTIME(0), %s "
+                "INSERT INTO cita_servicio (id_cita, id_servicio, fecha, hora, cantidad, costo_unitario) "
+                "SELECT %s, se.id_servicio, CURRENT_DATE, LOCALTIME(0), %s, se.costo "
+                "FROM servicio_extra se "
                 "WHERE EXISTS (SELECT 1 FROM cita_medica ci JOIN estado_cita e ON e.id_estado = ci.id_estado "
                 "              WHERE ci.id_cita = %s AND e.nombre = 'EN_CURSO') "
+                "AND se.id_servicio = %s "
                 "ON CONFLICT (id_cita, id_servicio, fecha, hora) "
                 "DO UPDATE SET cantidad = cita_servicio.cantidad + EXCLUDED.cantidad",
-                (id_cita, request.form["id_servicio"], cantidad, id_cita),
+                (id_cita, cantidad, id_cita, request.form["id_servicio"]),
             )
             agregado = cur.rowcount > 0
         flash("Servicio cargado a la cuenta." if agregado else "Solo se pueden cargar servicios a citas EN_CURSO.")
@@ -494,7 +547,63 @@ def finalizar(id_cita):
         if not pagado:
             cur.execute("INSERT INTO deuda (id_factura, id_deuda, saldo_pendiente) VALUES (%s, 1, %s)", (id_factura, total))
     flash(f"Factura #{id_factura} generada. Total: {total}" + ("" if pagado else " (registrada como deuda)."))
-    return redirect(request.referrer or url_for("citas"))
+    return redirect(url_for("factura_detalle", id_factura=id_factura))
+
+
+@app.route("/facturas")
+@roles_required(*RECEP)
+def facturas():
+    filas = db.fetch_all(
+        "SELECT vf.id_factura, vf.fecha_factura, p.cedula, "
+        "p.primer_nombre || ' ' || p.primer_apellido AS paciente, vf.total, vf.estado_pago "
+        "FROM v_factura vf JOIN cita_medica ci ON ci.id_cita = vf.id_cita "
+        "JOIN paciente p ON p.cedula = ci.cedula "
+        "ORDER BY vf.fecha_factura DESC, vf.id_factura DESC"
+    )
+    acciones = [[{"label": "Ver detalle", "url": url_for("factura_detalle", id_factura=f["id_factura"])}]
+                for f in filas]
+    return render_template(
+        "tabla.html",
+        titulo="Facturas",
+        filtros=[],
+        tablas=[{
+            "columnas": ["Factura", "Fecha", "Cédula", "Paciente", "Total", "Estado"],
+            "filas": [[f["id_factura"], f["fecha_factura"], f["cedula"], f["paciente"], f["total"], f["estado_pago"]]
+                      for f in filas],
+            "acciones": acciones,
+        }],
+    )
+
+
+@app.route("/facturas/<int:id_factura>")
+@roles_required(*RECEP)
+def factura_detalle(id_factura):
+    factura = db.fetch_one(
+        "SELECT vf.*, ci.fecha AS fecha_cita, ci.hora_programada, ci.hora_llegada, "
+        "p.cedula, p.primer_nombre || ' ' || p.primer_apellido AS paciente, "
+        "m.primer_nombre || ' ' || m.primer_apellido AS medico, tc.nombre AS consulta "
+        "FROM v_factura vf JOIN cita_medica ci ON ci.id_cita = vf.id_cita "
+        "JOIN paciente p ON p.cedula = ci.cedula "
+        "JOIN medico m ON m.id_medico = ci.id_medico "
+        "JOIN tipo_consulta tc ON tc.id_tipo = ci.id_tipo "
+        "WHERE vf.id_factura = %s",
+        (id_factura,),
+    )
+    if not factura:
+        abort(404)
+    servicios = db.fetch_all(
+        "SELECT se.nombre, se.tipo, cs.fecha, cs.hora, cs.cantidad, cs.costo_unitario, "
+        "cs.cantidad * cs.costo_unitario AS subtotal "
+        "FROM cita_servicio cs JOIN servicio_extra se ON se.id_servicio = cs.id_servicio "
+        "WHERE cs.id_cita = %s ORDER BY cs.fecha, cs.hora, se.nombre",
+        (factura["id_cita"],),
+    )
+    deuda = db.fetch_one(
+        "SELECT saldo_pendiente, estado FROM deuda WHERE id_factura = %s "
+        "ORDER BY id_deuda DESC LIMIT 1",
+        (id_factura,),
+    )
+    return render_template("factura.html", factura=factura, servicios=servicios, deuda=deuda)
 
 
 # ---------- administrador ----------
@@ -542,17 +651,30 @@ def reprogramar(id_cita):
         return redirect(url_for("citas"))
     if request.method == "POST":
         f = request.form
-        if not medico_disponible(f["id_medico"], f["fecha"], f["hora"], excluir_cita=id_cita):
-            flash("El médico no está disponible en ese día y hora.")
-        else:
-            try:
-                db.execute("UPDATE cita_medica SET id_medico = %s, fecha = %s, hora_programada = %s, "
-                           "hora_cancelada = NULL WHERE id_cita = %s",
-                           (f["id_medico"], f["fecha"], f["hora"], id_cita))
+        try:
+            with db.cursor(commit=True) as cur:
+                bloquear_agenda(cur, f["id_medico"], f["fecha"])
+                if not medico_disponible(f["id_medico"], f["fecha"], f["hora"],
+                                         excluir_cita=id_cita, cur=cur):
+                    disponible = False
+                else:
+                    disponible = True
+                    cur.execute(
+                        "UPDATE cita_medica SET id_medico = %s, fecha = %s, hora_programada = %s, "
+                        "hora_cancelada = NULL WHERE id_cita = %s "
+                        "AND id_estado = (SELECT id_estado FROM estado_cita WHERE nombre = 'PROGRAMADA')",
+                        (f["id_medico"], f["fecha"], f["hora"], id_cita),
+                    )
+                    actualizada = cur.rowcount > 0
+            if not disponible:
+                flash("El médico no está disponible en ese horario de 30 minutos.")
+            elif not actualizada:
+                flash("La cita ya no está disponible para reprogramar.")
+            else:
                 flash("Cita reprogramada.")
                 return redirect(url_for("citas", fecha=f["fecha"]))
-            except errors.UniqueViolation:
-                flash("Ese médico ya tiene una cita a esa hora.")
+        except errors.UniqueViolation:
+            flash("El médico ya tiene una cita que se cruza con ese horario.")
     campos = [campo("id_medico", "Médico", options=medicos(), value=c["id_medico"]),
               campo("fecha", "Fecha", type="date", value=c["fecha"]),
               campo("hora", "Hora", type="time", value=(c["hora"] or "")[:5])]
@@ -864,7 +986,7 @@ def rep_ingresos():
         abort(400, description="La fecha inicial no puede ser posterior a la fecha final.")
     f = db.fetch_all(
         "SELECT to_char(cs.fecha, 'YYYY-MM') AS mes, se.tipo, se.nombre, "
-        "SUM(se.costo * cs.cantidad) AS ingresos, SUM(cs.cantidad) AS unidades "
+        "SUM(cs.costo_unitario * cs.cantidad) AS ingresos, SUM(cs.cantidad) AS unidades "
         "FROM cita_servicio cs JOIN servicio_extra se ON se.id_servicio = cs.id_servicio "
         "WHERE cs.fecha BETWEEN %s AND %s "
         "GROUP BY 1, se.tipo, se.nombre ORDER BY 1, se.tipo, se.nombre", (ini, fin))

@@ -1,0 +1,42 @@
+{% extends "base.html" %}{% block content %}
+<h2>Factura #{{ factura.id_factura }}</h2>
+<p><a href="{{ url_for('facturas') }}">Volver a facturas</a></p>
+
+<table>
+ <tr><th>Fecha de factura</th><td>{{ factura.fecha_factura }}</td></tr>
+ <tr><th>Paciente</th><td>{{ factura.paciente }} ({{ factura.cedula }})</td></tr>
+ <tr><th>Consulta</th><td>{{ factura.consulta }}</td></tr>
+ <tr><th>Médico</th><td>{{ factura.medico }}</td></tr>
+ <tr><th>Estado de pago</th><td>{{ factura.estado_pago }}</td></tr>
+</table>
+
+<h3>Detalle de cargos</h3>
+<table>
+ <tr><th>Concepto</th><th>Cantidad</th><th>Valor unitario</th><th>Subtotal</th></tr>
+ <tr>
+  <td>Consulta: {{ factura.consulta }}</td>
+  <td>1</td>
+  <td>{{ factura.costo_consulta }}</td>
+  <td>{{ factura.costo_consulta }}</td>
+ </tr>
+ {% for servicio in servicios %}
+ <tr>
+  <td>{{ servicio.nombre }} ({{ servicio.tipo }}) · {{ servicio.fecha }} {{ servicio.hora }}</td>
+  <td>{{ servicio.cantidad }}</td>
+  <td>{{ servicio.costo_unitario }}</td>
+  <td>{{ servicio.subtotal }}</td>
+ </tr>
+ {% else %}
+ <tr><td colspan="4">No se cargaron servicios adicionales.</td></tr>
+ {% endfor %}
+</table>
+
+<table>
+ <tr><th>Total de servicios</th><td>{{ factura.total_servicios }}</td></tr>
+ <tr><th>Descuento</th><td>{{ factura.descuento }}</td></tr>
+ <tr><th>Total de la factura</th><td><strong>{{ factura.total }}</strong></td></tr>
+ {% if deuda %}
+ <tr><th>Saldo de deuda</th><td>{{ deuda.saldo_pendiente }} ({{ deuda.estado }})</td></tr>
+ {% endif %}
+</table>
+{% endblock %}

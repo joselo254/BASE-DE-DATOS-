@@ -28,7 +28,7 @@ python app.py
 ## Perfiles
 | Perfil | Puede |
 |---|---|
-| RECEPCIONISTA | médicos por especialidad, costos y descuentos, calcular costo, CRUD de pacientes, agendar / reprogramar / cancelar, atención sin cita (turnos), llegada, cargar servicios, finalizar y facturar, deudas y abonos |
+| RECEPCIONISTA | médicos por especialidad, costos y descuentos, calcular costo, CRUD de pacientes, agendar / reprogramar / cancelar, marcar inasistencia, atención sin cita (turnos), llegada, cargar servicios, consultar detalle de facturas, deudas y abonos |
 | ADMINISTRADOR | todo lo anterior + costos y convenios + CRUD de médicos (especialidades y horarios) + catálogos (especialidades, aseguradoras, tipos de consulta, servicios, convenios) + reportes |
 | DIRECCION | reportes: servicios y especialidades, citas de un paciente, ingresos mensuales por tipo de servicio y periodo, estadísticas (ocupación, 10 servicios más solicitados, tasa de cancelación) |
 
@@ -42,8 +42,11 @@ python smoke_test.py
 
 ## Supuestos y pendientes (para revisar en equipo)
 - **Ocupación de médicos** = citas no canceladas ni ausentes × 30 min / minutos de horario registrado en el periodo (`MINUTOS_POR_CITA` en `app.py`).
+- Cada cita reservada ocupa 30 minutos; las reservas y reprogramaciones rechazan cualquier horario que se cruce con otro. La aplicación bloquea la agenda del médico y la fecha durante la validación para evitar choques por solicitudes simultáneas.
 - Los turnos de atención sin cita se asignan consecutivamente por día para todo el centro, sin reiniciarse por médico.
 - El descuento del convenio se aplica solo al costo de la consulta (como en la vista `v_factura`) y solo si el convenio está vigente en la fecha de la cita.
+- Cada servicio cargado guarda el precio vigente en `cita_servicio.costo_unitario`; las facturas y el reporte de ingresos usan ese precio histórico. La factura se puede consultar al finalizar o desde el menú Facturas.
+- Una cita solo se puede marcar como `NO_ASISTIO` cuando su hora programada terminó hace al menos 30 minutos.
 - Seguridad: CSRF propio por sesión, contraseñas con hash y consultas parametrizadas. No hay bloqueo por intentos fallidos de login ni HTTPS (usar un proxy en producción).
 - Los ingresos mensuales se pueden filtrar por fechas y se agrupan por mes, categoría y servicio. Las citas canceladas conservan su hora en el historial y liberan el espacio para otra reserva.
 - Los usuarios se crean con `crear_usuario.py`; no se administran desde la interfaz. Los listados no tienen paginación.
