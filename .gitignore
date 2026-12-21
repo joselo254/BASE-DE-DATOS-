@@ -3,4 +3,5 @@ __pycache__/
 *.pyc
 venv/
 node_modules/
+.idea/
 .DS_Store

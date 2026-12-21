@@ -14,6 +14,12 @@ from werkzeug.security import generate_password_hash  # noqa: E402
 for u, r in [("recep", "RECEPCIONISTA"), ("admin", "ADMINISTRADOR"), ("dir", "DIRECCION")]:
     db.execute("INSERT INTO usuario (username, password_hash, id_rol) SELECT %s, %s, id_rol FROM rol WHERE nombre = %s "
                "ON CONFLICT (username) DO NOTHING", (u, generate_password_hash("clave123"), r))
+db.execute(
+    "INSERT INTO usuario (username, password_hash, id_rol, id_medico) "
+    "SELECT 'med1', %s, id_rol, 1 FROM rol WHERE nombre = 'MEDICO' "
+    "ON CONFLICT (username) DO NOTHING",
+    (generate_password_hash("clave123"),),
+)
 from app import app  # noqa: E402
 
 fallos = []
@@ -86,6 +92,7 @@ cid = una("SELECT MAX(id_cita) AS i FROM cita_medica")["i"]
 ok(r, f"/citas/{cid}/no-asistio", "post", txt="hora ya pasó")
 ok(r, f"/citas/{cid}/reprogramar", txt="Reprogramar")
 ok(r, f"/citas/{cid}/reprogramar", "post", {"id_medico": "1", "fecha": otro_lunes, "hora": "10:00"}, "reprogramada")
+db.execute("UPDATE cita_medica SET fecha = CURRENT_DATE WHERE id_cita = %s", (cid,))
 ok(r, f"/citas/{cid}/llegada", "post", txt="Llegada registrada")
 ok(r, f"/citas/{cid}/servicio", "post", {"id_servicio": "1", "cantidad": "2"}, "Servicio cargado")
 db.execute("UPDATE servicio_extra SET costo = 99000 WHERE id_servicio = 1")
@@ -172,5 +179,8 @@ for p in ["/reportes/servicios", "/reportes/citas-paciente?cedula=2222222222",
           "/reportes/estadisticas", "/reportes/estadisticas?desde=2026-12-01&hasta=2026-12-31"]:
     ok(d, p)
 print("dirección -> /citas (esperado 403):", d.get("/citas").status_code, "| sin login (302):", app.test_client().get("/").status_code)
+# médico
+m = sesion("med1")
+ok(m, "/mis-citas", txt="Mis citas")
 print("\nFALLOS:", fallos or "ninguno")
 sys.exit(1 if fallos else 0)
