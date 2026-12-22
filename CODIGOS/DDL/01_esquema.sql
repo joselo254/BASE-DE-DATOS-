@@ -152,8 +152,6 @@ CREATE UNIQUE INDEX uq_turno_fecha
     ON cita_medica (fecha, numero_turno)
     WHERE numero_turno IS NOT NULL;
 
-CREATE INDEX ix_cita_paciente ON cita_medica (cedula);
-CREATE INDEX ix_cita_fecha    ON cita_medica (fecha);
 
 
 CREATE TABLE cargo_servicio (
