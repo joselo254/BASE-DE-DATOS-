@@ -10,3 +10,6 @@ CODIGOS/CONSULTAS   (las consultas están en CODIGOS/APP/app.py, dentro del cód
 ```
 
 Orden de ejecución de los scripts: `01_esquema.sql` → `02_usuarios.sql` → `01_datos.sql` → `02_roles.sql`.
+
+
+https://youtu.be/Oa0pOOBC9Yw
